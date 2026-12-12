@@ -1,0 +1,191 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Reflection;
+using SandSim.Core.Sim;
+
+namespace Pulsar4X.Damage.SandSim;
+
+/// <summary>
+/// The engine's settings, read from <see cref="Abstractions.DamageEngineContext.Options"/> (keys prefixed "sand.", case-insensitive)
+/// and <see cref="Abstractions.DamageEngineContext.ThreadCount"/>. Unknown keys are ignored; a "sand." key that names a
+/// SandSim <see cref="SimConfig"/> property (for instance "sand.DustMaxMassKg") sets that property.
+/// </summary>
+public sealed class SandSimOptions
+{
+    public const string Prefix = "sand.";
+
+    /// <summary>Threads SandSim may use (its worker cap). From the context's ThreadCount, or "sand.threads".</summary>
+    public int Threads { get; set; } = 1;
+
+    /// <summary>"sand.cellM": base cell size in metres. 0 uses the scene's CellHintM.</summary>
+    public double CellM { get; set; }
+
+    /// <summary>"sand.maxCells": the grid is coarsened until it has at most this many cells.</summary>
+    public int MaxCells { get; set; } = 250_000;
+
+    /// <summary>"sand.marginM": empty space round the ship, metres. 0: max(4 cells, 1 m).</summary>
+    public double MarginM { get; set; }
+
+    /// <summary>"sand.maxEventSimS": most simulated time one hit is stepped for, seconds.</summary>
+    public double MaxEventSimS { get; set; } = 0.02;
+
+    /// <summary>"sand.settleS": simulated time stepped after a projectile has crossed the ship, seconds.</summary>
+    public double SettleS { get; set; } = 0.004;
+
+    /// <summary>"sand.stepS": outer step, seconds (the wall-time budget and cancellation are checked between steps).</summary>
+    public double StepS { get; set; } = 2.5e-4;
+
+    /// <summary>"sand.maxWallS": the engine's own wall-time cap per resolve, seconds (0: none). Pulsar's watchdog is 30 s.</summary>
+    public double MaxWallS { get; set; } = 20;
+
+    /// <summary>"sand.destroyedBelow": a slot whose health falls below this is reported destroyed (health 0).</summary>
+    public double DestroyedBelow { get; set; } = 0.01;
+
+    /// <summary>"sand.projectileMaterial": SandSim material of a projectile with no (usable) material key.</summary>
+    public string ProjectileMaterial { get; set; } = "steel";
+
+    /// <summary>"sand.strengthFromProfile": scale each block's bond strength by its profile's tensile strength over the SandSim material's.</summary>
+    public bool StrengthFromProfile { get; set; } = true;
+
+    /// <summary>"sand.priorWeakens": a damaged slot's bonds are weakened in proportion to its prior health.</summary>
+    public bool PriorWeakens { get; set; } = true;
+
+    /// <summary>"sand.highFidelity": SandSim's SimConfig.HighFidelity() settings (slower, finer).</summary>
+    public bool HighFidelity { get; set; }
+
+    /// <summary>"sand.native": use the C core (libsandsim_c) when it loads. False runs the C# kernels.</summary>
+    public bool Native { get; set; } = true;
+
+    /// <summary>"sand.dataDir": folder of SandSim's Data/*.json. Empty: the Data folder beside SandSim.Core.dll.</summary>
+    public string? DataDir { get; set; }
+
+    /// <summary>"sand.&lt;SimConfig property&gt;" settings, applied to SandSim's SimConfig after <see cref="HighFidelity"/>.</summary>
+    public Dictionary<string, string> SimConfig { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Keys that were ignored (no such setting, or a value that would not parse), for the log.</summary>
+    public List<string> Ignored { get; } = new();
+
+    static readonly Dictionary<string, PropertyInfo> SimConfigProperties = BuildSimConfigProperties();
+
+    static Dictionary<string, PropertyInfo> BuildSimConfigProperties()
+    {
+        var d = new Dictionary<string, PropertyInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in typeof(SimConfig).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            if (p.CanWrite && (p.PropertyType == typeof(float) || p.PropertyType == typeof(double) || p.PropertyType == typeof(int)
+                               || p.PropertyType == typeof(bool) || p.PropertyType == typeof(string)))
+                d[p.Name] = p;
+        return d;
+    }
+
+    /// <summary>Reads the options. Never throws: a bad value is noted in <see cref="Ignored"/> and the default kept.</summary>
+    public static SandSimOptions Parse(IReadOnlyDictionary<string, string>? options, int threadCount)
+    {
+        var o = new SandSimOptions { Threads = Math.Max(1, threadCount) };
+        if (options == null)
+            return o;
+        foreach (var (rawKey, value) in options)
+        {
+            if (rawKey == null || !rawKey.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+                continue; // another engine's option, or a general one
+            string key = rawKey.Substring(Prefix.Length);
+            bool ok = key.ToLowerInvariant() switch
+            {
+                "threads" => Int(value, 1, 1024, v => o.Threads = v),
+                "cellm" => Double(value, 0, 100, v => o.CellM = v),
+                "maxcells" => Int(value, 1000, 50_000_000, v => o.MaxCells = v),
+                "marginm" => Double(value, 0, 1000, v => o.MarginM = v),
+                "maxeventsims" => Double(value, 1e-6, 10, v => o.MaxEventSimS = v),
+                "settles" => Double(value, 0, 10, v => o.SettleS = v),
+                "steps" => Double(value, 1e-7, 1, v => o.StepS = v),
+                "maxwalls" => Double(value, 0, 1e6, v => o.MaxWallS = v),
+                "destroyedbelow" => Double(value, 0, 1, v => o.DestroyedBelow = v),
+                "projectilematerial" => Text(value, v => o.ProjectileMaterial = v),
+                "strengthfromprofile" => Bool(value, v => o.StrengthFromProfile = v),
+                "priorweakens" => Bool(value, v => o.PriorWeakens = v),
+                "highfidelity" => Bool(value, v => o.HighFidelity = v),
+                "native" => Bool(value, v => o.Native = v),
+                "datadir" => Text(value, v => o.DataDir = v),
+                _ => SimConfigKey(o, key, value),
+            };
+            if (!ok)
+                o.Ignored.Add(rawKey);
+        }
+        return o;
+    }
+
+    static bool SimConfigKey(SandSimOptions o, string key, string value)
+    {
+        if (!SimConfigProperties.TryGetValue(key, out var p) || !TryConvert(p.PropertyType, value, out _))
+            return false;
+        o.SimConfig[p.Name] = value;
+        return true;
+    }
+
+    /// <summary>Applies the SandSim settings to a <see cref="SimConfig"/> (HighFidelity first, then "sand.&lt;property&gt;" keys, then Native).</summary>
+    public void ApplyTo(SimConfig cfg)
+    {
+        if (HighFidelity)
+            cfg.HighFidelity();
+        foreach (var (name, value) in SimConfig)
+            if (SimConfigProperties.TryGetValue(name, out var p) && TryConvert(p.PropertyType, value, out object? v))
+                p.SetValue(cfg, v);
+        if (!Native)
+        {
+            cfg.CThermal = false; cfg.CLoose = false; cfg.CGas = false; cfg.CContacts = false;
+            cfg.CSolve = false; cfg.CHealth = false; cfg.CDust = false;
+        }
+    }
+
+    static bool TryConvert(Type t, string s, out object? value)
+    {
+        value = null;
+        var inv = CultureInfo.InvariantCulture;
+        if (t == typeof(string)) { value = s; return true; }
+        if (t == typeof(bool)) { if (bool.TryParse(s?.Trim(), out bool b)) { value = b; return true; } return false; }
+        if (t == typeof(int)) { if (int.TryParse(s, NumberStyles.Integer, inv, out int i)) { value = i; return true; } return false; }
+        if (t == typeof(float)) { if (float.TryParse(s, NumberStyles.Float, inv, out float f) && float.IsFinite(f)) { value = f; return true; } return false; }
+        if (t == typeof(double)) { if (double.TryParse(s, NumberStyles.Float, inv, out double d) && double.IsFinite(d)) { value = d; return true; } return false; }
+        return false;
+    }
+
+    static bool Double(string s, double min, double max, Action<double> set)
+    {
+        if (!double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) || !double.IsFinite(v) || v < min || v > max)
+            return false;
+        set(v);
+        return true;
+    }
+
+    static bool Int(string s, int min, int max, Action<int> set)
+    {
+        if (!int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) || v < min || v > max)
+            return false;
+        set(v);
+        return true;
+    }
+
+    static bool Bool(string s, Action<bool> set)
+    {
+        if (!bool.TryParse(s?.Trim(), out bool v))
+            return false;
+        set(v);
+        return true;
+    }
+
+    static bool Text(string s, Action<string> set)
+    {
+        if (string.IsNullOrWhiteSpace(s))
+            return false;
+        set(s.Trim());
+        return true;
+    }
+
+    public override string ToString()
+    {
+        string cell = CellM > 0 ? CellM.ToString("R", CultureInfo.InvariantCulture) : "hint";
+        string text = FormattableString.Invariant(
+            $"threads={Threads} cellM={cell} maxCells={MaxCells} maxEventSimS={MaxEventSimS} settleS={SettleS} stepS={StepS} maxWallS={MaxWallS} native={Native}");
+        return SimConfig.Count > 0 ? text + " simConfig={" + string.Join(",", SimConfig) + "}" : text;
+    }
+}

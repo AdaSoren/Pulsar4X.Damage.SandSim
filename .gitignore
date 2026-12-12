@@ -1,0 +1,9 @@
+bin/
+obj/
+# CMake build of the vendored SandSim C core (libsandsim_c.so), made by the SandSim.Core build
+vendor/sandsim/native/build/
+TestResults/
+*.user
+.idea/
+.vs/
+*.swp

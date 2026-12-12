@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The SandSim damage engine plugin for Pulsar4X. Pulsar loads Pulsar4X.Damage.SandSim.dll from this project's output
+       folder (bin/<Configuration>/net10.0) through PULSAR4X_DAMAGE_PLUGINS, or from <app>/damage-engines/sandsim/. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>Pulsar4X.Damage.SandSim</RootNamespace>
+    <AssemblyName>Pulsar4X.Damage.SandSim</AssemblyName>
+    <Version>0.1.0</Version>
+    <Product>Pulsar4X.Damage.SandSim</Product>
+    <Description>SandSim (2D material simulation) damage engine for Pulsar4X.</Description>
+    <!-- A plugin: everything it needs is copied beside it, so the folder loads in place. -->
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The contract. Referenced so the plugin's metadata names Pulsar4X.Damage.Abstractions (that is how Pulsar's loader
+         recognises a plugin), but not copied: the host always supplies its own copy. -->
+    <ProjectReference Include="..\..\vendor\pulsar\Pulsar4X.Damage.Abstractions\Pulsar4X.Damage.Abstractions.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+    <!-- SandSim: SandSim.Core.dll, SandSim.Harness.dll, Data/*.json and the C core libsandsim_c.so (built by CMake with
+         SandSim.Core) all land beside the plugin. -->
+    <ProjectReference Include="..\..\vendor\sandsim\src\SandSim.Core\SandSim.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Pulsar4X.Damage.SandSim.Tests" />
+  </ItemGroup>
+
+  <!-- Belt and braces: never leave a copy of the contract in the plugin folder (the host's copy is always the one used). -->
+  <Target Name="RemoveAbstractionsCopy" AfterTargets="Build">
+    <Delete Files="$(OutDir)Pulsar4X.Damage.Abstractions.dll;$(OutDir)Pulsar4X.Damage.Abstractions.pdb;$(OutDir)Pulsar4X.Damage.Abstractions.xml" />
+  </Target>
+
+</Project>

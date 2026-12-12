@@ -1,0 +1,223 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Threading;
+using NUnit.Framework;
+using Pulsar4X.Damage.Abstractions;
+
+namespace Pulsar4X.Damage.SandSim.IntegrationTests;
+
+/// <summary>
+/// Loads the built plugin from its Release/Debug output folder through Pulsar's DamageEnginePluginLoader and
+/// DamagePluginLoadContext (compiled from vendored copies of Pulsar's GameEngine/Damage sources) and uses it as Pulsar would.
+/// This process never loads the plugin or SandSim into the default context, so everything below comes from the plugin folder.
+/// </summary>
+[TestFixture]
+[NonParallelizable]
+public class PluginLoadingTests
+{
+    static readonly string PluginDir = typeof(PluginLoadingTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .Single(a => a.Key == "PluginOutputDir").Value!;
+
+    static string PluginDll => Path.Combine(PluginDir, "Pulsar4X.Damage.SandSim.dll");
+
+    DamagePluginLoadReport _report = null!;
+    readonly List<string> _log = new();
+
+    [OneTimeSetUp]
+    public void LoadOnce()
+    {
+        Assert.That(File.Exists(PluginDll), Is.True, $"build the plugin first; expected {PluginDll}");
+        // The same entry a user would put in PULSAR4X_DAMAGE_PLUGINS: the plugin's output folder.
+        var paths = DamageEnginePluginLoader.SearchPaths(PluginDir, Path.Combine(Path.GetTempPath(), "no-such-damage-engines"));
+        _report = DamageEnginePluginLoader.LoadAll(paths);
+        TestContext.Progress.WriteLine("loader messages: " + string.Join(" | ", _report.Messages));
+    }
+
+    IDamageEngineFactory Factory => _report.Factories.Single(f => f.Info.Id == "sandsim");
+
+    IDamageEngine CreateThroughRegistry(Dictionary<string, string>? options = null, int threads = 2)
+    {
+        var registry = new DamageEngineRegistry();
+        _report.RegisterInto(registry);
+        var context = new DamageEngineContext(options ?? new Dictionary<string, string>(), threads, _log.Add, TimeSpan.FromSeconds(30));
+        return registry.Create("sandsim", context);
+    }
+
+    [Test]
+    public void OutputFolder_HasThePluginAndItsDependencies_ButNotTheContract()
+    {
+        foreach (string f in new[] { "Pulsar4X.Damage.SandSim.dll", "SandSim.Core.dll", "SandSim.Harness.dll", "libsandsim_c.so",
+                     "Data/materials.json", "Data/reactions.json", "Data/sim.json", "Data/health.json" })
+            Assert.That(File.Exists(Path.Combine(PluginDir, f)), Is.True, f);
+        Assert.That(File.Exists(Path.Combine(PluginDir, "Pulsar4X.Damage.Abstractions.dll")), Is.False, "the plugin must not ship the contract");
+    }
+
+    [Test]
+    public void ThisHost_DoesNotCarryThePluginOrSandSim()
+    {
+        string here = AppContext.BaseDirectory;
+        Assert.That(File.Exists(Path.Combine(here, "SandSim.Core.dll")), Is.False);
+        Assert.That(File.Exists(Path.Combine(here, "Pulsar4X.Damage.SandSim.dll")), Is.False);
+        Assert.That(File.Exists(Path.Combine(here, "Pulsar4X.Damage.Abstractions.dll")), Is.True, "the host's copy of the contract");
+    }
+
+    [Test]
+    public void Loader_FindsExactlyTheSandSimEngine_WithItsInfo()
+    {
+        Assert.That(_report.Plugins.Select(p => p.EngineId), Is.EqualTo(new[] { "sandsim" }), string.Join(" | ", _report.Messages));
+        var plugin = _report.Plugins.Single();
+        Assert.That(plugin.AssemblyPath, Is.EqualTo(Path.GetFullPath(PluginDll)));
+        Assert.That(plugin.TypeName, Is.EqualTo("Pulsar4X.Damage.SandSim.SandSimDamageEngine"));
+
+        var info = Factory.Info;
+        Assert.That(info.Id, Is.EqualTo("sandsim"));
+        Assert.That(info.Version, Does.StartWith("0.1.0"));
+        Assert.That(info.DisplayName, Is.Not.Empty);
+        Assert.That(info.Cost, Is.EqualTo(DamageCost.Slow));
+        Assert.That(info.Has(DamageCaps.Kinetic | DamageCaps.PriorHealth | DamageCaps.Deferred), Is.True, info.Caps.ToString());
+        Assert.That(info.Has(DamageCaps.Beam), Is.False);
+        Assert.That(info.Has(DamageCaps.Blast), Is.False);
+        // nothing it skipped is about this plugin's own DLL
+        Assert.That(_report.Messages.Where(m => m.Contains("Pulsar4X.Damage.SandSim.dll")), Is.Empty);
+    }
+
+    [Test]
+    public void Engine_LivesInAPluginLoadContext_AndSharesTheHostsContract()
+    {
+        var engine = CreateThroughRegistry();
+        var type = engine.GetType();
+        var alc = AssemblyLoadContext.GetLoadContext(type.Assembly)!;
+
+        Assert.That(alc, Is.InstanceOf<DamagePluginLoadContext>());
+        Assert.That(alc, Is.Not.SameAs(AssemblyLoadContext.Default));
+        Assert.That(type.Assembly.Location, Is.EqualTo(Path.GetFullPath(PluginDll)));
+
+        // The engine's interfaces are the very types this host compiled against (not a second copy of the contract).
+        Assert.That(engine, Is.InstanceOf<IDamageEngine>());
+        Assert.That(type.GetInterfaces(), Does.Contain(typeof(IDamageEngine)));
+        Assert.That(type.GetInterfaces(), Does.Contain(typeof(IDamageEngineConfigurable)));
+        Assert.That(alc.Assemblies.Select(a => a.GetName().Name), Does.Not.Contain("Pulsar4X.Damage.Abstractions"));
+        var contractInPlugin = type.GetInterfaces().Single(i => i.Name == nameof(IDamageEngine)).Assembly;
+        Assert.That(contractInPlugin, Is.SameAs(typeof(IDamageEngine).Assembly));
+        Assert.That(AssemblyLoadContext.GetLoadContext(contractInPlugin), Is.SameAs(AssemblyLoadContext.Default));
+    }
+
+    [Test]
+    public void Registry_CreatesAConfiguredEngine()
+    {
+        var options = new Dictionary<string, string> { ["sand.maxWallS"] = "7", ["sand.cellM"] = "0.2", ["other.key"] = "x" };
+        var engine = CreateThroughRegistry(options, threads: 3);
+        Assert.That(engine.Info.Id, Is.EqualTo("sandsim"), "the registry fell back to simple: " + string.Join(" | ", _log));
+
+        var type = engine.GetType();
+        Assert.That((bool)type.GetProperty("Configured")!.GetValue(engine)!, Is.True);
+        var context = (DamageEngineContext)type.GetProperty("Context")!.GetValue(engine)!;
+        Assert.That(context.ThreadCount, Is.EqualTo(3));
+        Assert.That(context.Options["sand.maxWallS"], Is.EqualTo("7"));
+        string parsed = type.GetProperty("Options")!.GetValue(engine)!.ToString()!;
+        Assert.That(parsed, Does.Contain("threads=3"));
+        Assert.That(parsed, Does.Contain("maxWallS=7"));
+        Assert.That(parsed, Does.Contain("cellM=0.2"));
+    }
+
+    [Test]
+    public void Dependencies_LoadFromThePluginFolder_IntoThePluginContext()
+    {
+        var engine = CreateThroughRegistry();
+        using var scene = engine.PrepareScene(TestShip.Scene(), null); // pulls in SandSim.Core, SandSim.Harness and the C core
+        var alc = AssemblyLoadContext.GetLoadContext(engine.GetType().Assembly)!;
+        string dir = Path.GetFullPath(PluginDir);
+
+        foreach (string name in new[] { "SandSim.Core", "SandSim.Harness" })
+        {
+            var asm = alc.Assemblies.SingleOrDefault(a => a.GetName().Name == name);
+            Assert.That(asm, Is.Not.Null, name + " not loaded into the plugin context");
+            Assert.That(Path.GetDirectoryName(asm!.Location) + Path.DirectorySeparatorChar, Is.EqualTo(dir), name);
+            Assert.That(AssemblyLoadContext.Default.Assemblies.Any(a => a.GetName().Name == name), Is.False, name + " leaked into the default context");
+        }
+
+        // The C core: SandSim's resolver loads libsandsim_c next to SandSim.Core.dll, i.e. from the plugin folder.
+        var core = alc.Assemblies.Single(a => a.GetName().Name == "SandSim.Core");
+        var cnative = core.GetType("SandSim.Core.Native.CNative", throwOnError: true)!;
+        bool available = (bool)cnative.GetProperty("Available")!.GetValue(null)!;
+        Assert.That(available, Is.True, "C core: " + cnative.GetProperty("Why")!.GetValue(null));
+        if (OperatingSystem.IsLinux())
+        {
+            var mapped = File.ReadAllLines("/proc/self/maps").Where(l => l.EndsWith("libsandsim_c.so")).Select(l => l[(l.IndexOf('/'))..]).Distinct().ToList();
+            Assert.That(mapped, Is.EqualTo(new[] { Path.Combine(dir, "libsandsim_c.so") }));
+        }
+    }
+
+    [Test]
+    public void KineticHit_EndToEnd_ThroughTheDeferredPath()
+    {
+        var engine = CreateThroughRegistry();
+        var ship = TestShip.Scene();
+        Assert.That(engine.Info.Has(DamageCaps.Deferred), Is.True);
+
+        using var scene = engine.PrepareScene(ship, null);
+        Assert.That(scene.SceneHash, Is.EqualTo(ship.SceneHash));
+
+        var hit = new KineticHit(new ImpactGeometry("plan", new Vec3d(100, 0.1, 0), new Vec3d(-1, 0, 0)), 10, new Vec3d(-20000, 0, 0));
+        var batch = new DamageBatch("ship-1", 42, new DamageEvent[] { hit }, new DateTime(2050, 1, 1));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var result = engine.ResolveAsync(scene, batch, DamageBudget.Unlimited, cts.Token).GetAwaiter().GetResult();
+
+        TestContext.Progress.WriteLine(result.Message);
+        Assert.That(result.Status, Is.EqualTo(DamageStatus.Completed), result.Message);
+        Assert.That(result.EngineId, Is.EqualTo("sandsim"));
+        Assert.That(result.Components, Is.Not.Empty, result.Message);
+        var nose = result.Components.SingleOrDefault(c => c.SlotId == "nose");
+        Assert.That(nose, Is.Not.Null, "the hit from the fore damages the nose: " + result.Message);
+        Assert.That(nose!.PriorHealth, Is.EqualTo(1f));
+        Assert.That(nose.NewHealth, Is.LessThan(1f));
+        Assert.That(result.Components.Select(c => c.SlotId), Does.Not.Contain("plate.fore"), "armour slots are not reported");
+        foreach (var c in result.Components)
+            Assert.That(c.NewHealth, Is.InRange(0f, c.PriorHealth), c.SlotId);
+
+        // Prior health carries through a fresh scene.
+        var health = result.Components.ToDictionary(c => c.SlotId, c => c.NewHealth);
+        var prior = new ShipDamageState("sandsim", engine.Info.Version, ship.SceneHash, "sandsim", health, null, 0);
+        using var again = engine.PrepareScene(ship, prior);
+        var none = engine.Resolve(again, new DamageBatch("ship-1", 43, Array.Empty<DamageEvent>(), new DateTime(2050, 1, 1)), DamageBudget.Unlimited);
+        Assert.That(none.Status, Is.EqualTo(DamageStatus.Completed), none.Message);
+        Assert.That(none.Components, Is.Empty);
+    }
+
+    [Test]
+    public void BadInput_GivesFailed_NotAnException()
+    {
+        var engine = CreateThroughRegistry();
+        using var foreign = new SimpleDamageEngine().PrepareScene(TestShip.Scene(), null);
+        var result = engine.Resolve(foreign, new DamageBatch("ship-1", 1, Array.Empty<DamageEvent>(), DateTime.MinValue), DamageBudget.Unlimited);
+        Assert.That(result.Status, Is.EqualTo(DamageStatus.Failed));
+    }
+}
+
+/// <summary>A small ship in the shape Pulsar's ShipSceneBuilder makes: armour plates round three slots.</summary>
+internal static class TestShip
+{
+    public static ShipScene Scene(string hash = "integration-hash")
+    {
+        var steel = new MaterialProfile("steel", 7900, 500, 16.3, 1673, 215e6, 505e6, 201, 0.6);
+        var parts = new MaterialProfile("parts", 2000, 700, 50, 1200, 200e6, 300e6, 100, 0.3);
+        const double t = 0.01;
+        var blocks = new List<SceneBlock>
+        {
+            new("nose", BlockShape.Rectangle, new Rect2d(2, -1, 2, 2), "parts", BondKind.Bolted, BlockContents.Electronics, 500),
+            new("middle", BlockShape.Rectangle, new Rect2d(-1, -1, 2, 2), "parts", BondKind.Bolted, BlockContents.Machinery, 1000),
+            new("tail", BlockShape.CircleShell, new Rect2d(-4, -1, 2, 2), "parts", BondKind.Welded, BlockContents.Fuel, 400, 0.05, 1),
+            new("plate.fore", BlockShape.Rectangle, new Rect2d(5 - t, -2, t, 4), "steel", BondKind.Welded, BlockContents.Armor, 50, t),
+            new("plate.aft", BlockShape.Rectangle, new Rect2d(-5, -2, t, 4), "steel", BondKind.Welded, BlockContents.Armor, 50, t),
+            new("plate.port", BlockShape.Rectangle, new Rect2d(-5, 2 - t, 10, t), "steel", BondKind.Welded, BlockContents.Armor, 120, t),
+            new("plate.starboard", BlockShape.Rectangle, new Rect2d(-5, -2, 10, t), "steel", BondKind.Welded, BlockContents.Armor, 120, t),
+        };
+        var outline = new[] { new Vec2d(5, 2), new Vec2d(-5, 2), new Vec2d(-5, -2), new Vec2d(5, -2) };
+        var slice = new SceneSlice("plan", 10, 4, 2, outline, blocks);
+        return new ShipScene("integration-design", 1, hash, new[] { steel, parts }, new[] { slice }, 0.25);
+    }
+}

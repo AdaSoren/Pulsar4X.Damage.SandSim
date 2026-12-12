@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Loads the BUILT plugin (src/Pulsar4X.Damage.SandSim/bin/<Configuration>/net10.0) the way Pulsar4X does: through
+       Pulsar's own DamageEnginePluginLoader and DamagePluginLoadContext (vendored, unmodified, from GameEngine/Damage).
+       This project must not reference the plugin or SandSim assemblies: the host process here is "Pulsar", and a
+       SandSim.Core already loaded in the default context would be shared instead of loaded from the plugin folder. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.7.2" />
+    <PackageReference Include="NUnit" Version="3.13.3" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.5.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The host's copy of the contract. -->
+    <ProjectReference Include="..\..\vendor\pulsar\Pulsar4X.Damage.Abstractions\Pulsar4X.Damage.Abstractions.csproj" />
+    <!-- Build order only: the plugin is built first, but nothing of it is referenced or copied here. -->
+    <ProjectReference Include="..\..\src\Pulsar4X.Damage.SandSim\Pulsar4X.Damage.SandSim.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Pulsar's loader, load context and registry, compiled as they are in GameEngine (vendored copies, MIT). -->
+    <Compile Include="..\..\vendor\pulsar\GameEngine-Damage\DamageEnginePluginLoader.cs" Link="Pulsar\DamageEnginePluginLoader.cs" />
+    <Compile Include="..\..\vendor\pulsar\GameEngine-Damage\DamagePluginLoadContext.cs" Link="Pulsar\DamagePluginLoadContext.cs" />
+    <Compile Include="..\..\vendor\pulsar\GameEngine-Damage\DamageEngineRegistry.cs" Link="Pulsar\DamageEngineRegistry.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>PluginOutputDir</_Parameter1>
+      <_Parameter2>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../src/Pulsar4X.Damage.SandSim/bin/$(Configuration)/net10.0/'))</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+</Project>
