@@ -19,7 +19,7 @@ public class ScenePlanTests
     public void ConformanceShip_EveryBlockIsAComponent_OnAGridRoundTheShip()
     {
         var plan = Plan(TestScenes.Conformance());
-        Assert.That(plan.CellM, Is.EqualTo(0.25), "CellHintM");
+        Assert.That(plan.CellM, Is.EqualTo(0.15), "CellHintM 0.25, capped at the 0.15 m default");
         Assert.That(plan.MarginM, Is.EqualTo(1.0));
         Assert.That(plan.Blocks, Has.Count.EqualTo(8));
         Assert.That(plan.Blocks, Has.All.Matches<PlannedBlock>(b => b.Placed && b.ComponentId > 0));
@@ -30,7 +30,9 @@ public class ScenePlanTests
         Assert.That(plan.Spec.OriginYM, Is.LessThanOrEqualTo(-2 - 1.0 + 1e-9));
         Assert.That(plan.Spec.OriginYM + plan.Spec.HeightM, Is.GreaterThanOrEqualTo(2 + 1.0 - 1e-9));
         Assert.That(plan.ContentBoundsM, Is.EqualTo(new Rect2d(-5, -2, 10, 4)));
-        Assert.That(plan.ReportedSlots, Is.EqualTo(new[] { "middle", "nose", "tail" }), "armour plates are simulated, not reported");
+        Assert.That(plan.ArmorSlots, Is.EquivalentTo(new[] { "plate.aft", "plate.fore", "plate.port", "plate.starboard" }));
+        Assert.That(plan.ReportedSlots, Is.EqualTo(new[] { "middle", "nose", "plate.aft", "plate.fore", "plate.port", "plate.starboard", "tail" }),
+            "with no prior state, armour plates are reported too");
     }
 
     [Test]

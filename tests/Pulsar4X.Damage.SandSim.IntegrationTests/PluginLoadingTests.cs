@@ -175,7 +175,10 @@ public class PluginLoadingTests
         Assert.That(nose, Is.Not.Null, "the hit from the fore damages the nose: " + result.Message);
         Assert.That(nose!.PriorHealth, Is.EqualTo(1f));
         Assert.That(nose.NewHealth, Is.LessThan(1f));
-        Assert.That(result.Components.Select(c => c.SlotId), Does.Not.Contain("plate.fore"), "armour slots are not reported");
+        var plate = result.Components.SingleOrDefault(c => c.SlotId == "plate.fore");
+        Assert.That(plate, Is.Not.Null, "with no prior state the armour plate the hit went through is reported: " + result.Message);
+        Assert.That(plate!.PriorHealth, Is.EqualTo(1f));
+        Assert.That(plate.NewHealth, Is.LessThan(1f));
         foreach (var c in result.Components)
             Assert.That(c.NewHealth, Is.InRange(0f, c.PriorHealth), c.SlotId);
 

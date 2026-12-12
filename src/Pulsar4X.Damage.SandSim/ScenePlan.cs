@@ -15,9 +15,16 @@ namespace Pulsar4X.Damage.SandSim;
 /// <param name="ComponentId">1-based SandSim component id, 0 when the block is not placed.</param>
 /// <param name="Placed">False when the block is not in the SandSim scene (its slot was destroyed before, or it has no area).</param>
 /// <param name="BondScale">Factor the block's bond strength is scaled by (profile strength, prior health).</param>
-/// <param name="Stored">A contents block (what a tank or hold holds).</param>
+/// <param name="Stored">Loose stored goods (what a tank or hold holds): painted unbonded into the hollow of its slot's wall.</param>
 public sealed record PlannedBlock(int Index, string Tag, int ComponentId, SceneBlock Block, SandSimMaterial Material, bool Placed,
-    float BondScale, bool Stored);
+    float BondScale, bool Stored)
+{
+    /// <summary>
+    /// A contents block (cargo, fuel or crew, see <see cref="ScenePlan.IsContents"/>): simulated like any other block, but left out
+    /// of its slot's structural health while the slot has a structural block on the grid.
+    /// </summary>
+    public bool Contents => ScenePlan.IsContents(Block.Contents);
+}
 
 /// <summary>
 /// A <see cref="ShipScene"/>'s first (plan) slice turned into a SandSim <see cref="SceneSpec"/>: a grid round the ship with a
@@ -37,16 +44,49 @@ public sealed class ScenePlan
     public required string SliceId { get; init; }
     /// <summary>The scene's material profiles by key.</summary>
     public required IReadOnlyDictionary<string, MaterialProfile> Profiles { get; init; }
+    /// <summary>The keys of <see cref="ShipScene.Materials"/> in the scene's order (replay keyframes index into it).</summary>
+    public IReadOnlyList<string> MaterialKeys { get; init; } = Array.Empty<string>();
     public List<string> Notes { get; } = new();
 
     /// <summary>Slot ids of the scene in ordinal order.</summary>
     public IEnumerable<string> Slots => PriorBySlot.Keys.OrderBy(k => k, StringComparer.Ordinal);
 
     /// <summary>
-    /// The slots a result reports: every slot but the armour plates (all of whose blocks are <see cref="BlockContents.Armor"/>).
-    /// Pulsar does not map armour plates to components, so, like its simple engine, this engine simulates them but does not report them.
+    /// The slots a result reports, in ordinal order: every component slot, and the armour plates ("armor.&lt;edge&gt;[.&lt;piece&gt;]",
+    /// slots all of whose blocks are <see cref="BlockContents.Armor"/>) that <see cref="SandSimOptions.ReportArmor"/> lets through,
+    /// each under its own slot id. Pulsar applies the component slots and skips slot ids that are not components
+    /// (DamageResultApplier), so armour damage reaches the result (replay viewer, logs) without a channel of its own.
     /// </summary>
-    public IEnumerable<string> ReportedSlots => Slots.Where(slot => Blocks.Any(b => b.Block.SlotId == slot && b.Block.Contents != BlockContents.Armor));
+    public required IReadOnlyList<string> ReportedSlots { get; init; }
+
+    /// <summary>Slots all of whose blocks are armour plates.</summary>
+    public required IReadOnlySet<string> ArmorSlots { get; init; }
+
+    /// <summary>
+    /// The default cell size when "sand.cellM" is not set: the scene's CellHintM, but no coarser than this, metres. 0.15 m puts the
+    /// nose sensors of Pulsar's Xerxes and Tynan (0.18–0.22 m) on the grid (0.2 m misses the Tynan's) at about 1.5–2.5 s of wall
+    /// time per hit on one thread; 0.1 m costs 5–12 s per hit.
+    /// </summary>
+    public const double DefaultMaxCellM = 0.15;
+
+    /// <summary>
+    /// The base cell size before sand.maxCells coarsens it: "sand.cellM" when set; otherwise the scene's CellHintM capped at
+    /// <see cref="DefaultMaxCellM"/>. (Pulsar's hint is the ship's depth / 8, about 1 m on a destroyer, which leaves most small
+    /// components with no cell at all.)
+    /// </summary>
+    public static double BaseCellM(ShipScene scene, SandSimOptions options)
+    {
+        if (options.CellM > 0) return options.CellM;
+        double hint = scene.CellHintM > 0 && double.IsFinite(scene.CellHintM) ? scene.CellHintM : DefaultMaxCellM;
+        return Math.Min(hint, DefaultMaxCellM);
+    }
+
+    /// <summary>
+    /// Contents: <see cref="BlockContents.Cargo"/>, <see cref="BlockContents.Fuel"/> and <see cref="BlockContents.Crew"/>, what a
+    /// component holds rather than what it is built of. Coolant is not contents: Pulsar's coolant zones are a coolant loop's pipework
+    /// (stainless steel, copper, nickel) carrying the component's own mass, so they stay structural.
+    /// </summary>
+    public static bool IsContents(BlockContents contents) => contents is BlockContents.Cargo or BlockContents.Fuel or BlockContents.Crew;
 
     /// <summary>
     /// Builds the plan. Throws <see cref="ArgumentException"/> on a scene it cannot use (no slice, no blocks with area, bad numbers).
@@ -88,7 +128,7 @@ public sealed class ScenePlan
         if (slice.WidthM > 0 && slice.HeightM > 0 && double.IsFinite(slice.WidthM) && double.IsFinite(slice.HeightM))
             Grow(-slice.WidthM / 2, -slice.HeightM / 2, slice.WidthM / 2, slice.HeightM / 2);
 
-        double cell = options.CellM > 0 ? options.CellM : scene.CellHintM > 0 && double.IsFinite(scene.CellHintM) ? scene.CellHintM : 0.25;
+        double cell = BaseCellM(scene, options);
         double margin = 0;
         int nx = 0, ny = 0;
         for (int guard = 0; guard < 64; guard++)
@@ -160,8 +200,19 @@ public sealed class ScenePlan
         if (problems.Count > 0)
             throw new ArgumentException("the SandSim scene is not valid: " + string.Join("; ", problems.Take(5)));
 
+        // Armour plates: slots all of whose blocks are armour. Reported per sand.reportArmor (auto: when no prior state is given,
+        // or the prior state names the plate).
+        var armorSlots = new HashSet<string>(
+            priorBySlot.Keys.Where(slot => blocks.All(b => b == null || b.SlotId != slot || b.Contents == BlockContents.Armor)),
+            StringComparer.Ordinal);
+        bool ReportArmor(string slot) => options.ReportArmor ?? (prior?.HealthBySlot == null || prior.HealthBySlot.ContainsKey(slot));
+        var reported = priorBySlot.Keys.Where(slot => !armorSlots.Contains(slot) || ReportArmor(slot))
+            .OrderBy(k => k, StringComparer.Ordinal).ToList();
+
         var plan = new ScenePlan
         {
+            ReportedSlots = reported,
+            ArmorSlots = armorSlots,
             Spec = spec,
             Blocks = planned,
             CellM = cell,
@@ -170,6 +221,7 @@ public sealed class ScenePlan
             PriorBySlot = priorBySlot,
             SliceId = slice.SliceId ?? "plan",
             Profiles = profiles,
+            MaterialKeys = (scene.Materials ?? Array.Empty<MaterialProfile>()).Select(m => m?.Key ?? "").ToList(),
         };
         int unplaced = planned.Count(p => !p.Placed && priorBySlot.GetValueOrDefault(p.Block.SlotId ?? "", 1f) > 0);
         if (unplaced > 0) plan.Notes.Add($"{unplaced} block(s) without area left out");

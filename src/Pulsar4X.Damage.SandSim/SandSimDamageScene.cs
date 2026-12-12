@@ -104,28 +104,49 @@ public sealed class SandSimDamageScene : IDamageScene
     }
 
     /// <summary>
-    /// The health of each slot from the blocks' SandSim health: prior × the mass-weighted mean of its blocks (a block that is not
-    /// simulated counts as unharmed; blocks with no mass weigh equally).
+    /// The blocks a slot's health is judged by: the slot's blocks that are on the grid (placed and given cells, see
+    /// <see cref="Simulated"/>), without the contents blocks (cargo, fuel, crew; see <see cref="PlannedBlock.Contents"/>) when a
+    /// structural block of the slot is on the grid. A slot made only of contents is judged by its contents. Empty when none of the
+    /// slot's blocks is on the grid.
     /// </summary>
-    internal Dictionary<string, float> SlotHealthFromSim()
+    internal List<PlannedBlock> JudgedBlocks(IEnumerable<PlannedBlock> slotBlocks)
     {
+        var onGrid = slotBlocks.Where(b => b.Placed && Simulated.Contains(b.ComponentId)).ToList();
+        var structural = onGrid.Where(b => !b.Contents).ToList();
+        return structural.Count > 0 ? structural : onGrid;
+    }
+
+    /// <summary>
+    /// The health of each slot from its blocks' SandSim health: prior × the mass-weighted mean health of its
+    /// <see cref="JudgedBlocks"/> (equal weights when none of them has a mass). A block that is not on the grid is not judged at all
+    /// (it is no longer counted as unharmed), and contents do not dilute the structure's damage. A slot with no block on the grid has
+    /// no entry: the caller keeps its prior health.
+    /// </summary>
+    /// <param name="health">Component health to use (by component id); <see cref="ComponentHealth"/> when null.</param>
+    internal Dictionary<string, float> SlotHealthFromSim(IReadOnlyDictionary<int, double>? health = null)
+    {
+        health ??= ComponentHealth;
         var result = new Dictionary<string, float>(StringComparer.Ordinal);
         if (Plan == null) return result;
         foreach (var group in Plan.Blocks.Where(b => b.Block.SlotId != null).GroupBy(b => b.Block.SlotId, StringComparer.Ordinal))
         {
+            var blocks = JudgedBlocks(group);
+            if (blocks.Count == 0)
+                continue; // nothing of the slot is simulated: no verdict, it keeps its prior health
             double prior = Plan.PriorBySlot.GetValueOrDefault(group.Key, 1f);
-            var blocks = group.ToList();
-            bool anyMass = blocks.Any(b => b.Block.MassKg > 0 && double.IsFinite(b.Block.MassKg));
+            static bool HasMass(PlannedBlock b) => b.Block.MassKg > 0 && double.IsFinite(b.Block.MassKg);
+            bool anyMass = blocks.Any(HasMass);
             double sumW = 0, sumWH = 0;
             foreach (var b in blocks)
             {
-                double weight = anyMass ? (b.Block.MassKg > 0 && double.IsFinite(b.Block.MassKg) ? b.Block.MassKg : 0) : 1;
-                double h = b.Placed && Simulated.Contains(b.ComponentId) ? ComponentHealth.GetValueOrDefault(b.ComponentId, 1.0) : 1.0;
+                double weight = anyMass ? (HasMass(b) ? b.Block.MassKg : 0) : 1;
+                double h = health.TryGetValue(b.ComponentId, out double v) ? v : 1.0;
                 sumW += weight;
                 sumWH += weight * h;
             }
-            double mean = sumW > 0 ? sumWH / sumW : 1;
-            result[group.Key] = (float)Math.Clamp(prior * mean, 0, 1);
+            if (!(sumW > 0) || !double.IsFinite(sumWH))
+                continue;
+            result[group.Key] = (float)Math.Clamp(prior * (sumWH / sumW), 0, 1);
         }
         return result;
     }

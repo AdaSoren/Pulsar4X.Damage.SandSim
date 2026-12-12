@@ -18,7 +18,7 @@ public sealed class SandSimOptions
     /// <summary>Threads SandSim may use (its worker cap). From the context's ThreadCount, or "sand.threads".</summary>
     public int Threads { get; set; } = 1;
 
-    /// <summary>"sand.cellM": base cell size in metres. 0 uses the scene's CellHintM.</summary>
+    /// <summary>"sand.cellM": base cell size in metres. 0: the scene's CellHintM, capped at <see cref="ScenePlan.DefaultMaxCellM"/> (0.15 m).</summary>
     public double CellM { get; set; }
 
     /// <summary>"sand.maxCells": the grid is coarsened until it has at most this many cells.</summary>
@@ -53,6 +53,14 @@ public sealed class SandSimOptions
 
     /// <summary>"sand.highFidelity": SandSim's SimConfig.HighFidelity() settings (slower, finer).</summary>
     public bool HighFidelity { get; set; }
+
+    /// <summary>
+    /// "sand.reportArmor": which armour plates a result reports (as <see cref="Abstractions.ComponentDamage"/> under their own slot
+    /// ids). "auto" (null, the default): when no prior state is given, or the prior state names the plate. Pulsar's prior state names
+    /// only component slots, and the conformance suite expects every reported slot to be named in a given prior state, so in game
+    /// "auto" reports no armour. "true": every armour plate whose health changed. "false": none.
+    /// </summary>
+    public bool? ReportArmor { get; set; }
 
     /// <summary>"sand.native": use the C core (libsandsim_c) when it loads. False runs the C# kernels.</summary>
     public bool Native { get; set; } = true;
@@ -103,6 +111,9 @@ public sealed class SandSimOptions
                 "projectilematerial" => Text(value, v => o.ProjectileMaterial = v),
                 "strengthfromprofile" => Bool(value, v => o.StrengthFromProfile = v),
                 "priorweakens" => Bool(value, v => o.PriorWeakens = v),
+                "reportarmor" => string.Equals(value?.Trim(), "auto", StringComparison.OrdinalIgnoreCase)
+                    ? Text("auto", _ => o.ReportArmor = null)
+                    : Bool(value!, v => o.ReportArmor = v),
                 "highfidelity" => Bool(value, v => o.HighFidelity = v),
                 "native" => Bool(value, v => o.Native = v),
                 "datadir" => Text(value, v => o.DataDir = v),
@@ -183,9 +194,9 @@ public sealed class SandSimOptions
 
     public override string ToString()
     {
-        string cell = CellM > 0 ? CellM.ToString("R", CultureInfo.InvariantCulture) : "hint";
+        string cell = CellM > 0 ? CellM.ToString("R", CultureInfo.InvariantCulture) : "auto";
         string text = FormattableString.Invariant(
-            $"threads={Threads} cellM={cell} maxCells={MaxCells} maxEventSimS={MaxEventSimS} settleS={SettleS} stepS={StepS} maxWallS={MaxWallS} native={Native}");
+            $"threads={Threads} cellM={cell} maxCells={MaxCells} maxEventSimS={MaxEventSimS} settleS={SettleS} stepS={StepS} maxWallS={MaxWallS} reportArmor={(ReportArmor is bool r ? (r ? "true" : "false") : "auto")} native={Native}");
         return SimConfig.Count > 0 ? text + " simConfig={" + string.Join(",", SimConfig) + "}" : text;
     }
 }

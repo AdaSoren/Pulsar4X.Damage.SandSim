@@ -3,7 +3,8 @@
 A damage engine for [Pulsar4X](https://github.com/Pulsar4xDevs/Pulsar4x) that runs each hit through **SandSim**, a 2D
 material simulation (cells, bonds, fracture, melting, vapour). Engine id: **`sandsim`**.
 
-Pass 1: kinetic hits only, on the ship's plan slice.
+Pass 1: kinetic hits only, on the ship's plan slice. Pass 2: finer default cells, slot health judged only by blocks on the
+grid and without contents, armour plates reported, and replays (`DamageCaps.Replay`).
 
 ## Build
 
@@ -46,7 +47,7 @@ unparsable keys are ignored and logged.
 | Key | Default | Meaning |
 |---|---|---|
 | `sand.threads` | context ThreadCount | SandSim worker threads. **Pulsar currently always passes ThreadCount 1**, so set this to use more cores. |
-| `sand.cellM` | 0 (= scene `CellHintM`) | Cell size, metres. |
+| `sand.cellM` | 0 (= min(scene `CellHintM`, 0.15 m)) | Cell size, metres. Set it to use exactly that size (then still coarsened to `sand.maxCells`). See *Cell size* below. |
 | `sand.maxCells` | 250000 | The grid is coarsened until it has at most this many cells. |
 | `sand.marginM` | 0 (= max(4 cells, 1 m)) | Empty space round the ship. |
 | `sand.maxEventSimS` | 0.02 | Most simulated time spent on one hit, seconds. |
@@ -57,6 +58,7 @@ unparsable keys are ignored and logged.
 | `sand.projectileMaterial` | steel | SandSim material for a projectile without a usable material key. |
 | `sand.strengthFromProfile` | true | Scale each block's bond strength by profile tensile strength ÷ SandSim material tensile strength (clamped 0.05–20). |
 | `sand.priorWeakens` | true | A damaged slot's bonds are weakened in proportion to its prior health. |
+| `sand.reportArmor` | auto | Which armour plates a result reports: `auto` = when no prior state is given or the prior state names the plate (so **none in game today**, see *Armour*), `true` = every plate whose health changed, `false` = none. |
 | `sand.highFidelity` | false | SandSim's `SimConfig.HighFidelity()` (slower, finer). |
 | `sand.native` | true | Use the C core when it loads; false runs the C# kernels. |
 | `sand.dataDir` | (beside SandSim.Core.dll) | Folder of SandSim's `Data/*.json`. |
@@ -71,12 +73,81 @@ unparsable keys are ignored and logged.
 2. **Materials**: `MaterialKeys.Parse`; resources and armour by name (stainless-steel → steel, LOX → lox, …), composites
    by their dominant part (`MaterialKeyInfo.Dominant`), components and unknown names by nearest density.
 3. **Resolve** fires each `KineticHit` as a projectile along the hit's in-plane direction from just outside the ship,
-   steps the simulation until it has crossed and settled, and reports each slot's health as prior × the mass-weighted
-   mean of its blocks' remaining health.
+   steps the simulation until it has crossed and settled, and reports each slot's health (see *Slot health*).
 4. **ResolveAsync** runs on a pool thread (the engine advertises `Deferred` and `Slow`). The wall-time budget gives
    `Partial`; cancellation gives `Cancelled`; any error gives `Failed` (Pulsar then falls back to the simple engine).
 
-## Pass 1 limitations
+### Cell size
+
+Without `sand.cellM` the cell size is the scene's `CellHintM` capped at **0.15 m**. Pulsar's hint is the ship's depth ÷ 8,
+about 1 m on a destroyer. At that size most small components get no cell at all: on the Xerxes, the nose sensor and the
+bridge's copper block; on the Tynan (OPAS Medina), the bridge's crew, copper and steel blocks. 0.15 m is the coarsest size
+that still puts both ships' nose sensors (0.18–0.22 m shells) on the grid. Measured with one thread, a 10 kg, 20 km/s slug
+(nose or broadside), and timings that vary by ±30 % between runs:
+
+| Cell | Xerxes 48.9 m (cells) | per hit | Tynan 86.2 m (cells) | per hit | Blocks with no cell (Xerxes / Tynan) |
+|---|---|---|---|---|---|
+| hint (0.98 / 1.42 m) | 61×26 | 0.25 s | 71×22 | 0.2–0.3 s | 73 / 171 |
+| 0.20 m | 269×96 | 0.9–2.2 s | 453×105 | 0.6–1.5 s | 18 / 26 (Tynan sensor missing) |
+| **0.15 m (default)** | 358×128 | 1.4–2.5 s | 604×139 | 1.9–2.8 s | 10 / 15 |
+| 0.10 m | 537×192 | 2.1–7.7 s | 905×209 | 5.3–11.8 s | 6 / 7 |
+
+So one resolve fits about 8 such hits in the 20 s `sand.maxWallS` cap. Past the cap the result is `Partial`.
+`sand.threads` above 1 speeds up the larger grids.
+
+### Slot health
+
+A slot's health is prior × the mass-weighted mean health of the blocks it is **judged by** (equal weights when none of
+them has a mass):
+
+- Only blocks that are **on the grid** count, meaning blocks that got cells in the SandSim world. A block too small for a
+  cell, or painted over by a later block, is left out. It is no longer counted as an unharmed 1.0. A slot with no block
+  on the grid gets no verdict and keeps its prior health.
+- **Contents** blocks (`Cargo`, `Fuel`, `Crew`) are still simulated: they fill holds and tanks, and stop and absorb
+  projectiles. They are left out of the slot's health while a structural block of the slot is on the grid, so 2 t of
+  cargo no longer dilutes an 8 kg hold frame's damage. A slot made only of contents is judged by its contents.
+  `Coolant` stays structural: Pulsar's coolant zones are a coolant loop's pipework (steel, copper, nickel) carrying the
+  component's own mass. `Explosive` and the other kinds are structural too.
+
+### Armour
+
+Armour plates (`BlockContents.Armor`, slot ids `armor.<edge>` or `armor.<edge>.<piece>`) are simulated and reported as
+ordinary `ComponentDamage` under their own slot ids. Their health is computed the same way as other slots: prior × the
+plate's health, the `sand.destroyedBelow` rule applies, and only plates whose health changed are reported. Pulsar's
+`DamageResultApplier` ignores slot ids that are not components, so armour damage shows in the replay viewer and logs
+but changes nothing on the ship.
+
+Pulsar's prior state (`DamageService.PriorState`) names only component slots. Pulsar's conformance test
+`PriorHealth_IsTheStartingPoint_WhenSupported` looks up every reported slot in the given prior state. So by default
+(`sand.reportArmor=auto`) armour is reported only when there is no prior state, or the prior state names the plate; in
+game that is never. Set `sand.reportArmor=true` to report armour in game. Plates then start at health 1 in every batch,
+because Pulsar does not keep their health.
+
+### Replay
+
+The engine advertises `DamageCaps.Replay`. When `DamageBudget.Replay` asks for one (`Detail` not `None`),
+`DamageResult.Replay` is filled; otherwise it stays null. The replay is built from the frames SandSim already records
+while it steps a hit: health, bodies, and crop overlays over a full-grid background taken at launch. Recording never
+steps, paints or reads health, so the damage result is the same with or without it (tested). Times are seconds from the
+start of the resolve.
+
+| Detail | Moments | Tracks | Keyframes | Frames |
+|---|---|---|---|---|
+| `Moments` | each impact, each slot destroyed | – | – | – |
+| `Keyframes` | yes | one `projectile` track per hit (`hit<k>`) | at most 8 | – |
+| `Full` | yes | yes | as many as the bytes allow | a frame at 0 (no change), one per SandSim frame (the slots changed since the last frame, the projectile's step as a ray), and a last frame with the reported health |
+
+- **Keyframes** are the slice's grid. Each cell holds an index into `ShipScene.Materials` (by the cell's block, else by
+  SandSim material; 255 = empty) and an integrity of 1 − SandSim's damage. Row 0 is the bottom (`BoundsM.Y`) row.
+  Grids over 16 384 cells are downsampled by taking the most common material and the mean integrity of each block of
+  cells (about 2 × 2 on a destroyer at 0.15 m).
+- **Budgets**: `MaxFrames` defaults to 240 and `MaxBytes` to 2 MiB (Pulsar's replay store keeps 50 hits). Frames and
+  keyframes are thinned evenly over the whole resolve. The first and last are always kept, and so is the frame at or
+  just after each impact, even past `MaxFrames`. Keyframes take up to ¾ of the bytes (`Full`) and are downsampled further
+  until at least two fit. Frames are in time order and never show damage before it happens.
+- Cost: under 0.1 s and about 1.5 MB per hit on the Xerxes and Tynan.
+
+## Pass 1 limitations (and what Pass 2 changed)
 
 - **Kinetic only.** `BeamHit` and `BlastHit` are skipped with a note (the caps do not advertise them).
 - **2D.** One slice (the first; other slices and `Scene3D` are ignored), 2D physics with depth = the slice's `DepthM`. The projectile is a slab of the slice's depth;
@@ -85,20 +156,27 @@ unparsable keys are ignored and logged.
 - **Small slugs and thin armour.** At ~20 km/s SandSim breaks up light projectiles on thin plates (a 1 cm steel plate
   stops most of a < 0.5 kg slug from reaching a component 1 m behind it). That is the simulation, not a bug, but it
   makes light weapons weaker than in the simple engine.
-- **Armour slots are not reported**, as with the simple engine; armour does stop projectiles.
+- ~~**Armour slots are not reported**~~ **Pass 2:** armour plates are reported under their own slot ids, by default only
+  when no prior state is given or it names the plate (see *Armour*; `sand.reportArmor=true` in game). Pulsar applies only
+  component slots.
+- ~~**Coarse cells**~~ **Pass 2:** cells default to min(`CellHintM`, 0.15 m) instead of `CellHintM` (~1 m), so small components get
+  cells. Some blocks under ~0.1 m, or painted over by a neighbour, still get none (10 of 168 on the Xerxes, 15 of 284 on the Tynan).
+- ~~**A block with no cells counts as unharmed** and **contents dilute structural health**~~ **Pass 2:** see *Slot health*.
 - **Density is per material**, not per block: only strength follows the block's `MaterialProfile` (via bond scale).
   Components (`component:` keys) use the SandSim solid nearest in density.
 - **Bonds**: `Bolted` is treated like `Welded` (one structure). CO₂ is placed as nitrogen (SandSim cannot paint CO₂).
 - **No saved state.** `CaptureState` returns null; health alone carries between battles. The batch seed is unused
   (SandSim is deterministic).
-- **No replay, overlays, breaches, debris, impulse or energy audit** yet.
+- ~~**No replay**~~ **Pass 2:** replays (see *Replay*). Still **no overlays, breaches, debris, impulse or energy audit**.
 - A `Cancelled` resolve leaves the prepared scene part-way through (Pulsar discards cancelled results and re-prepares).
-- Speed: about 2 ms to prepare a 10 m ship at 0.25 m cells; 0.1–0.3 s wall per hit.
+- Speed (Pass 2 default cells): about 0.15–0.2 s to prepare a destroyer, and 1.4–2.8 s wall per 10 kg hit on one thread
+  (Pass 1: 0.1–0.3 s per hit at ~1 m cells). See *Cell size*.
 
 ## Tests
 
 - `tests/Pulsar4X.Damage.SandSim.Tests`: unit tests (mapping, options, scene building, prior health, kinetic damage,
-  determinism, budget and cancellation) plus Pulsar's own engine conformance suite.
+  determinism, budget and cancellation; Pass 2: cell size, on-grid and contents rules, armour, replay) plus Pulsar's
+  own engine conformance suite.
 - `tests/Pulsar4X.Damage.SandSim.IntegrationTests`: loads the **built** plugin from its output folder with Pulsar's
   `DamageEnginePluginLoader` and `DamagePluginLoadContext` (vendored copies, unchanged) and runs a hit end to end.
   It is a separate project so the plugin and SandSim are never in that process's default load context.

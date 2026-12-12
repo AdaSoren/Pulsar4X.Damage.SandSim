@@ -13,7 +13,8 @@ public class OptionsTests
     {
         var o = SandSimOptions.Parse(new Dictionary<string, string>(), 1);
         Assert.That(o.Threads, Is.EqualTo(1));
-        Assert.That(o.CellM, Is.EqualTo(0), "0 = the scene's CellHintM");
+        Assert.That(o.CellM, Is.EqualTo(0), "0 = the scene's CellHintM, capped at 0.15 m");
+        Assert.That(o.ReportArmor, Is.Null, "auto");
         Assert.That(o.MaxCells, Is.EqualTo(250_000));
         Assert.That(o.MaxWallS, Is.EqualTo(20));
         Assert.That(o.Native, Is.True);
@@ -46,6 +47,25 @@ public class OptionsTests
         Assert.That(o.Native, Is.False);
         Assert.That(o.HighFidelity, Is.True);
         Assert.That(SandSimOptions.Parse(new Dictionary<string, string> { ["sand.threads"] = "3" }, 1).Threads, Is.EqualTo(3));
+    }
+
+    [Test]
+    public void ReportArmor_IsAutoTrueOrFalse()
+    {
+        bool? Read(string v, out List<string> ignored)
+        {
+            var o = SandSimOptions.Parse(new Dictionary<string, string> { ["sand.reportArmor"] = v }, 1);
+            ignored = o.Ignored;
+            return o.ReportArmor;
+        }
+        Assert.That(Read("true", out var ig), Is.True);
+        Assert.That(ig, Is.Empty);
+        Assert.That(Read("False", out ig), Is.False);
+        Assert.That(Read(" AUTO ", out ig), Is.Null);
+        Assert.That(ig, Is.Empty);
+        Assert.That(Read("sometimes", out ig), Is.Null);
+        Assert.That(ig, Is.EqualTo(new[] { "sand.reportArmor" }));
+        Assert.That(SandSimOptions.Parse(new Dictionary<string, string> { ["sand.reportArmor"] = "true" }, 1).ToString(), Does.Contain("reportArmor=true"));
     }
 
     [Test]

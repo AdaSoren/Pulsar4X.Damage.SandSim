@@ -18,7 +18,10 @@ namespace Pulsar4X.Damage.SandSim;
 /// <see cref="Configure"/> once before anything else.
 /// <para>Pass 1: kinetic hits only. Each hit is a projectile launched along its path in the plan; the world is stepped until the
 /// hit has crossed the ship and settled (bounded by sand.maxEventSimS), then the health of every block is read back from
-/// SandSim and combined per slot (mass-weighted, times the prior health).</para>
+/// SandSim and combined per slot (mass-weighted over the slot's blocks that are on the grid, contents left out of a slot with
+/// structure, times the prior health). Armour plates are reported under their own slot ids.</para>
+/// <para>Pass 2: a replay (<see cref="DamageCaps.Replay"/>) when the budget asks for one, built by <see cref="ReplayRecorder"/>
+/// from the frames SandSim records anyway.</para>
 /// </summary>
 public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurable
 {
@@ -27,8 +30,9 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
     /// <summary>The adapter version and the SandSim commit it was built against (claude-v2-c).</summary>
     public const string EngineVersion = "0.1.0+sandsim.1c85ab4";
 
-    /// <summary>What the engine does. Kinetic hits; starts from Pulsar's health; resolves off the calling thread.</summary>
-    public const DamageCaps EngineCaps = DamageCaps.Kinetic | DamageCaps.PriorHealth | DamageCaps.Deferred | DamageCaps.Deterministic;
+    /// <summary>What the engine does. Kinetic hits; starts from Pulsar's health; resolves off the calling thread; records replays.</summary>
+    public const DamageCaps EngineCaps = DamageCaps.Kinetic | DamageCaps.PriorHealth | DamageCaps.Deferred | DamageCaps.Deterministic
+                                         | DamageCaps.Replay;
 
     public static DamageEngineInfo EngineInfo { get; } = new(EngineId, EngineVersion, "SandSim (2D material simulation)", EngineCaps, DamageCost.Slow);
 
@@ -161,6 +165,7 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
         double simStart = harness.SimTime;
         int launched = 0;
         bool partial = false;
+        var replay = ReplayRecorder.For(s, budget, Options.DestroyedBelow, events.Count, data.Materials);
 
         for (int k = 0; k < events.Count && !partial; k++)
         {
@@ -179,13 +184,13 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
                 notes.Add($"hit {k}: {kp.Miss}");
                 continue;
             }
-            if (!harness.TryLaunchEvent(kp.Spec, out _, out string? error))
+            double t0 = harness.SimTime;
+            if (!harness.TryLaunchEvent(kp.Spec, out int eventId, out string? error))
             {
                 notes.Add($"hit {k}: SandSim refused it: {error}");
                 continue;
             }
             launched++;
-            double t0 = harness.SimTime;
             double window = Math.Min(Options.MaxEventSimS, kp.CrossingS * 1.5 + Options.SettleS);
             while (true)
             {
@@ -206,6 +211,7 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
                 if (elapsed >= window - 1e-12 && !AnyActive(harness))
                     break;
             }
+            replay?.AfterHit(k, eventId, t0, kp.Spec);
         }
         if (ct.IsCancellationRequested)
             return Cancelled();
@@ -226,13 +232,17 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
             s.SlotHealth[slot] = after;
         }
 
+        var recorded = replay?.Build(harness.SimTime - simStart, components);
         string message = string.Create(CultureInfo.InvariantCulture,
             $"{launched}/{events.Count} hit(s) simulated, {(harness.SimTime - simStart) * 1000:0.###} ms sim in {clock.Elapsed.TotalMilliseconds:0} ms, {components.Count} slot(s) changed");
+        if (recorded != null)
+            message += string.Create(CultureInfo.InvariantCulture,
+                $", replay {recorded.Frames.Count} frame(s) {recorded.Keyframes.Count} keyframe(s) {recorded.Moments.Count} moment(s)");
         if (notes.Count > 0)
             message += "; " + string.Join("; ", notes);
         Log($"ship {batch.ShipId}: {message}");
         return new DamageResult(partial ? DamageStatus.Partial : DamageStatus.Completed, EngineId, components,
-            Array.Empty<Breach>(), Array.Empty<DebrisBody>(), Message: message);
+            Array.Empty<Breach>(), Array.Empty<DebrisBody>(), Replay: recorded, Message: message);
     }
 
     static bool AnyActive(ISimHarness harness)
