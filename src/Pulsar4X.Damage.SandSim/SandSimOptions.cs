@@ -7,16 +7,22 @@ using SandSim.Core.Sim;
 namespace Pulsar4X.Damage.SandSim;
 
 /// <summary>
-/// The engine's settings, read from <see cref="Abstractions.DamageEngineContext.Options"/> (keys prefixed "sand.", case-insensitive)
-/// and <see cref="Abstractions.DamageEngineContext.ThreadCount"/>. Unknown keys are ignored; a "sand." key that names a
+/// The engine's settings, read from <see cref="Abstractions.DamageEngineContext.Options"/> (keys prefixed "sand.", case-insensitive;
+/// plus the general "threads" key) and <see cref="Abstractions.DamageEngineContext.ThreadCount"/>. Unknown keys are ignored; a "sand." key that names a
 /// SandSim <see cref="SimConfig"/> property (for instance "sand.DustMaxMassKg") sets that property.
 /// </summary>
 public sealed class SandSimOptions
 {
     public const string Prefix = "sand.";
 
-    /// <summary>Threads SandSim may use (its worker cap). From the context's ThreadCount, or "sand.threads".</summary>
-    public int Threads { get; set; } = 1;
+    /// <summary>
+    /// Threads SandSim may use (its worker cap). Always at least 1. Order: "threads", else "sand.threads", else the context's
+    /// ThreadCount when it is above 1, else auto (<see cref="AutoThreads"/>). "auto" or 0 means auto.
+    /// </summary>
+    public int Threads { get; set; } = AutoThreads;
+
+    /// <summary>Auto thread count: the machine's logical processors.</summary>
+    public static int AutoThreads => Math.Max(1, Environment.ProcessorCount);
 
     /// <summary>"sand.cellM": base cell size in metres. 0: the scene's CellHintM, capped at <see cref="ScenePlan.DefaultMaxCellM"/> (0.15 m).</summary>
     public double CellM { get; set; }
@@ -89,40 +95,78 @@ public sealed class SandSimOptions
     /// <summary>Reads the options. Never throws: a bad value is noted in <see cref="Ignored"/> and the default kept.</summary>
     public static SandSimOptions Parse(IReadOnlyDictionary<string, string>? options, int threadCount)
     {
-        var o = new SandSimOptions { Threads = Math.Max(1, threadCount) };
-        if (options == null)
-            return o;
-        foreach (var (rawKey, value) in options)
+        var o = new SandSimOptions();
+        string? generic = null, sand = null;
+        if (options != null)
         {
-            if (rawKey == null || !rawKey.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
-                continue; // another engine's option, or a general one
-            string key = rawKey.Substring(Prefix.Length);
-            bool ok = key.ToLowerInvariant() switch
+            foreach (var (rawKey, value) in options)
             {
-                "threads" => Int(value, 1, 1024, v => o.Threads = v),
-                "cellm" => Double(value, 0, 100, v => o.CellM = v),
-                "maxcells" => Int(value, 1000, 50_000_000, v => o.MaxCells = v),
-                "marginm" => Double(value, 0, 1000, v => o.MarginM = v),
-                "maxeventsims" => Double(value, 1e-6, 10, v => o.MaxEventSimS = v),
-                "settles" => Double(value, 0, 10, v => o.SettleS = v),
-                "steps" => Double(value, 1e-7, 1, v => o.StepS = v),
-                "maxwalls" => Double(value, 0, 1e6, v => o.MaxWallS = v),
-                "destroyedbelow" => Double(value, 0, 1, v => o.DestroyedBelow = v),
-                "projectilematerial" => Text(value, v => o.ProjectileMaterial = v),
-                "strengthfromprofile" => Bool(value, v => o.StrengthFromProfile = v),
-                "priorweakens" => Bool(value, v => o.PriorWeakens = v),
-                "reportarmor" => string.Equals(value?.Trim(), "auto", StringComparison.OrdinalIgnoreCase)
-                    ? Text("auto", _ => o.ReportArmor = null)
-                    : Bool(value!, v => o.ReportArmor = v),
-                "highfidelity" => Bool(value, v => o.HighFidelity = v),
-                "native" => Bool(value, v => o.Native = v),
-                "datadir" => Text(value, v => o.DataDir = v),
-                _ => SimConfigKey(o, key, value),
-            };
-            if (!ok)
-                o.Ignored.Add(rawKey);
+                if (rawKey == null)
+                    continue;
+                if (string.Equals(rawKey.Trim(), "threads", StringComparison.OrdinalIgnoreCase))
+                {
+                    generic = value;
+                    continue;
+                }
+                if (!rawKey.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+                    continue; // another engine's option, or a general one
+                string key = rawKey.Substring(Prefix.Length);
+                if (key.Equals("threads", StringComparison.OrdinalIgnoreCase))
+                {
+                    sand = value;
+                    continue;
+                }
+                bool ok = key.ToLowerInvariant() switch
+                {
+                    "cellm" => Double(value, 0, 100, v => o.CellM = v),
+                    "maxcells" => Int(value, 1000, 50_000_000, v => o.MaxCells = v),
+                    "marginm" => Double(value, 0, 1000, v => o.MarginM = v),
+                    "maxeventsims" => Double(value, 1e-6, 10, v => o.MaxEventSimS = v),
+                    "settles" => Double(value, 0, 10, v => o.SettleS = v),
+                    "steps" => Double(value, 1e-7, 1, v => o.StepS = v),
+                    "maxwalls" => Double(value, 0, 1e6, v => o.MaxWallS = v),
+                    "destroyedbelow" => Double(value, 0, 1, v => o.DestroyedBelow = v),
+                    "projectilematerial" => Text(value, v => o.ProjectileMaterial = v),
+                    "strengthfromprofile" => Bool(value, v => o.StrengthFromProfile = v),
+                    "priorweakens" => Bool(value, v => o.PriorWeakens = v),
+                    "reportarmor" => string.Equals(value?.Trim(), "auto", StringComparison.OrdinalIgnoreCase)
+                        ? Text("auto", _ => o.ReportArmor = null)
+                        : Bool(value!, v => o.ReportArmor = v),
+                    "highfidelity" => Bool(value, v => o.HighFidelity = v),
+                    "native" => Bool(value, v => o.Native = v),
+                    "datadir" => Text(value, v => o.DataDir = v),
+                    _ => SimConfigKey(o, key, value),
+                };
+                if (!ok)
+                    o.Ignored.Add(rawKey);
+            }
         }
+
+        // Threads: "threads" wins over "sand.threads" when it is usable; a bad value is noted and the next source is used.
+        int? chosen = null;
+        if (generic != null)
+        {
+            chosen = ParseThreads(generic);
+            if (chosen == null) o.Ignored.Add("threads");
+        }
+        if (chosen == null && sand != null)
+        {
+            chosen = ParseThreads(sand);
+            if (chosen == null) o.Ignored.Add("sand.threads");
+        }
+        o.Threads = chosen ?? (threadCount > 1 ? threadCount : AutoThreads);
         return o;
+    }
+
+    /// <summary>"auto" (any case) or 0 gives <see cref="AutoThreads"/>; 1..1024 gives that count; anything else is null (unusable).</summary>
+    static int? ParseThreads(string? value)
+    {
+        string v = value?.Trim() ?? "";
+        if (v.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            return AutoThreads;
+        if (!int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) || n < 0 || n > 1024)
+            return null;
+        return n == 0 ? AutoThreads : n;
     }
 
     static bool SimConfigKey(SandSimOptions o, string key, string value)

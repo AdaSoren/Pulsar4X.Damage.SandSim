@@ -41,12 +41,13 @@ provides the contract, and its `DamagePluginLoadContext` shares the host's copy 
 
 ## Options
 
-Set in Pulsar's `GameSettings.DamageEngineOptions`. Keys start with `sand.` and are case-insensitive. Unknown or
+Set in Pulsar's `GameSettings.DamageEngineOptions` (handed to the engine as `DamageEngineContext.Options`). Keys start with `sand.`, except the general key `threads`, and are case-insensitive. Unknown or
 unparsable keys are ignored and logged.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sand.threads` | context ThreadCount | SandSim worker threads. **Pulsar currently always passes ThreadCount 1**, so set this to use more cores. |
+| `threads` | auto | SandSim worker threads. `"auto"` (any case) or `"0"` = auto: the machine's logical processors (`Environment.ProcessorCount`). `"1"`..`"N"` = exactly that many (up to 1024). A negative or unparsable value is ignored and logged. |
+| `sand.threads` | auto | Alias of `threads`, used only when `threads` is absent or unusable. If neither is set and the context's ThreadCount is above 1, that count is used (Pulsar currently always passes 1). |
 | `sand.cellM` | 0 (= min(scene `CellHintM`, 0.15 m)) | Cell size, metres. Set it to use exactly that size (then still coarsened to `sand.maxCells`). See *Cell size* below. |
 | `sand.maxCells` | 250000 | The grid is coarsened until it has at most this many cells. |
 | `sand.marginM` | 0 (= max(4 cells, 1 m)) | Empty space round the ship. |

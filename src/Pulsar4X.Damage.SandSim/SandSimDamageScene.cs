@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
 using Pulsar4X.Damage.Abstractions;
 using SandSim.Core;
 using SandSim.Core.Harness;
@@ -49,6 +51,21 @@ public sealed class SandSimDamageScene : IDamageScene
 
     internal static SandSimDamageScene Failed(string? sceneHash, string error) => new(sceneHash ?? "", error, null, null);
 
+    static readonly FieldInfo? ParallelOptionsField = typeof(Simulation).GetField("_par", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    /// <summary>
+    /// Sets SandSim's worker cap. SandSim reads its cap (and the matching ParallelOptions limit) only when the scene loads, from
+    /// SANDSIM_THREADS (default 6), so assigning Workers afterwards leaves SandSim's own Parallel.For loops at that limit.
+    /// This also updates that limit on this simulation, so "threads" is honoured exactly. If the field is ever renamed, Workers
+    /// is still set and SandSim's load-time limit applies to those loops.
+    /// </summary>
+    internal static void SetWorkers(Simulation sim, int workers)
+    {
+        sim.Workers = workers;
+        if (ParallelOptionsField?.FieldType == typeof(ParallelOptions))
+            ParallelOptionsField.SetValue(sim, new ParallelOptions { MaxDegreeOfParallelism = workers });
+    }
+
     /// <summary>Builds the SandSim world of <paramref name="plan"/>. Throws when SandSim refuses the scene.</summary>
     internal static SandSimDamageScene Create(string sceneHash, ScenePlan plan, SimData data, SandSimOptions options)
     {
@@ -56,7 +73,7 @@ public sealed class SandSimDamageScene : IDamageScene
         if (!harness.TryLoadSceneSpec(plan.Spec, out string? error))
             throw new InvalidOperationException("SandSim could not load the scene: " + error);
         var sim = harness.Sim;
-        sim.Workers = Math.Max(1, options.Threads);
+        SetWorkers(sim, Math.Max(1, options.Threads));
 
         // Per-block strength: the profile's tensile strength and the prior health scale the block's bonds.
         var scaleByComponent = new Dictionary<int, float>();

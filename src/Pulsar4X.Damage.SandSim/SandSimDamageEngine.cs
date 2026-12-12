@@ -28,7 +28,7 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
     public const string EngineId = "sandsim";
 
     /// <summary>The adapter version and the SandSim commit it was built against (claude-v2-c).</summary>
-    public const string EngineVersion = "0.1.0+sandsim.1c85ab4";
+    public const string EngineVersion = "0.2.0+sandsim.1c85ab4";
 
     /// <summary>What the engine does. Kinetic hits; starts from Pulsar's health; resolves off the calling thread; records replays.</summary>
     public const DamageCaps EngineCaps = DamageCaps.Kinetic | DamageCaps.PriorHealth | DamageCaps.Deferred | DamageCaps.Deterministic

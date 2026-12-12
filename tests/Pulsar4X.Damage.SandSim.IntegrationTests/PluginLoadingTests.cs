@@ -75,7 +75,7 @@ public class PluginLoadingTests
 
         var info = Factory.Info;
         Assert.That(info.Id, Is.EqualTo("sandsim"));
-        Assert.That(info.Version, Does.StartWith("0.1.0"));
+        Assert.That(info.Version, Does.StartWith("0.2.0"));
         Assert.That(info.DisplayName, Is.Not.Empty);
         Assert.That(info.Cost, Is.EqualTo(DamageCost.Slow));
         Assert.That(info.Has(DamageCaps.Kinetic | DamageCaps.PriorHealth | DamageCaps.Deferred), Is.True, info.Caps.ToString());

@@ -1,0 +1,90 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Threading.Tasks;
+using NUnit.Framework;
+using SandSim.Core.Sim;
+
+namespace Pulsar4X.Damage.SandSim.Tests;
+
+public class ThreadsTests
+{
+    static int Auto => Math.Max(1, Environment.ProcessorCount);
+
+    static SandSimOptions Parse(int contextThreads, params (string Key, string Value)[] pairs)
+    {
+        var d = new Dictionary<string, string>();
+        foreach (var (k, v) in pairs) d[k] = v;
+        return SandSimOptions.Parse(d, contextThreads);
+    }
+
+    [Test]
+    public void Omitted_IsAuto()
+    {
+        Assert.That(Auto, Is.GreaterThan(1), "this machine has more than one logical processor");
+        Assert.That(Parse(1).Threads, Is.EqualTo(Auto));
+        Assert.That(SandSimOptions.Parse(null, 1).Threads, Is.EqualTo(Auto));
+    }
+
+    [TestCase("auto")]
+    [TestCase("Auto")]
+    [TestCase("AUTO")]
+    [TestCase("0")]
+    public void AutoOrZero_IsAuto(string value)
+    {
+        Assert.That(Parse(1, ("threads", value)).Threads, Is.EqualTo(Auto));
+        Assert.That(Parse(1, ("sand.threads", value)).Threads, Is.EqualTo(Auto));
+    }
+
+    [TestCase("1", 1)]
+    [TestCase("4", 4)]
+    public void ExactCount_IsUsed(string value, int expected)
+    {
+        Assert.That(Parse(1, ("threads", value)).Threads, Is.EqualTo(expected));
+        Assert.That(Parse(1, ("sand.threads", value)).Threads, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Keys_AreCaseInsensitive_AndThreadsWinsOverSandThreads()
+    {
+        Assert.That(Parse(1, ("THREADS", "4")).Threads, Is.EqualTo(4));
+        Assert.That(Parse(1, ("Sand.Threads", "4")).Threads, Is.EqualTo(4));
+        Assert.That(Parse(1, ("threads", "4"), ("sand.threads", "2")).Threads, Is.EqualTo(4));
+        Assert.That(Parse(1, ("threads", "auto"), ("sand.threads", "2")).Threads, Is.EqualTo(Auto));
+        Assert.That(Parse(1, ("threads", "nonsense"), ("sand.threads", "2")).Threads, Is.EqualTo(2), "bad threads falls back to sand.threads");
+    }
+
+    [TestCase("-3")]
+    [TestCase("many")]
+    [TestCase("")]
+    [TestCase("2.5")]
+    [TestCase("99999")]
+    public void InvalidValues_AreIgnored_AndNoted(string value)
+    {
+        var o = Parse(1, ("threads", value));
+        Assert.That(o.Threads, Is.EqualTo(Auto));
+        Assert.That(o.Ignored, Does.Contain("threads"));
+    }
+
+    [Test]
+    public void ContextThreadCount_AboveOne_IsUsedOnlyWhenNoOptionIsSet()
+    {
+        Assert.That(Parse(3).Threads, Is.EqualTo(3));
+        Assert.That(Parse(3, ("threads", "1")).Threads, Is.EqualTo(1));
+        Assert.That(Parse(0).Threads, Is.EqualTo(Auto));
+    }
+
+    [Test]
+    public void SetWorkers_SetsTheWorkerCapAndSandSimsParallelLimit()
+    {
+        var sim = new Simulation(SimData.LoadDefault());
+        var field = typeof(Simulation).GetField("_par", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.That(field, Is.Not.Null, "SandSim's private ParallelOptions field");
+        foreach (int n in new[] { 1, 3, Auto })
+        {
+            SandSimDamageScene.SetWorkers(sim, n);
+            Assert.That(sim.Workers, Is.EqualTo(n));
+            Assert.That(((ParallelOptions)field!.GetValue(sim)!).MaxDegreeOfParallelism, Is.EqualTo(n));
+        }
+    }
+}

@@ -12,7 +12,7 @@ public class OptionsTests
     public void Defaults_WithNoOptions()
     {
         var o = SandSimOptions.Parse(new Dictionary<string, string>(), 1);
-        Assert.That(o.Threads, Is.EqualTo(1));
+        Assert.That(o.Threads, Is.EqualTo(SandSimOptions.AutoThreads), "omitted = auto");
         Assert.That(o.CellM, Is.EqualTo(0), "0 = the scene's CellHintM, capped at 0.15 m");
         Assert.That(o.ReportArmor, Is.Null, "auto");
         Assert.That(o.MaxCells, Is.EqualTo(250_000));
@@ -20,7 +20,7 @@ public class OptionsTests
         Assert.That(o.Native, Is.True);
         Assert.That(o.SimConfig, Is.Empty);
         Assert.That(o.Ignored, Is.Empty);
-        Assert.That(SandSimOptions.Parse(null, 0).Threads, Is.EqualTo(1));
+        Assert.That(SandSimOptions.Parse(null, 0).Threads, Is.EqualTo(SandSimOptions.AutoThreads));
     }
 
     [Test]
