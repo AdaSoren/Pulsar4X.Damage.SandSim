@@ -22,13 +22,13 @@ The C core is compiled with `-march=native`: build it on (or for) the machine th
 The Release plugin folder is
 
 ```
-/mnt/66ce56a7-ded9-4732-8e62-e7fddd14c939/Programing/SandSim/Pulsar4X.Damage.SandSim/src/Pulsar4X.Damage.SandSim/bin/Release/net10.0
+src/Pulsar4X.Damage.SandSim/bin/Release/net10.0
 ```
 
 (that is, `src/Pulsar4X.Damage.SandSim/bin/Release/net10.0` in this repository). Point Pulsar at it:
 
 ```sh
-export PULSAR4X_DAMAGE_PLUGINS=/mnt/66ce56a7-ded9-4732-8e62-e7fddd14c939/Programing/SandSim/Pulsar4X.Damage.SandSim/src/Pulsar4X.Damage.SandSim/bin/Release/net10.0
+export PULSAR4X_DAMAGE_PLUGINS=src/Pulsar4X.Damage.SandSim/bin/Release/net10.0
 ```
 
 or copy the folder's contents to `damage-engines/sandsim/` beside the Pulsar4X executable. Then choose the engine
