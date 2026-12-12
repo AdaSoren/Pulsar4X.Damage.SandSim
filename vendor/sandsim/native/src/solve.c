@@ -12,7 +12,7 @@
 static int64_t es_stats[8];
 static __thread int64_t es_tl[5];
 void ss_solve_stats(int64_t *out) { for (int k = 0; k < 8; k++) out[k] = __atomic_load_n(&es_stats[k], __ATOMIC_RELAXED); }
-static int64_t es_ns(clockid_t id) { struct timespec t; clock_gettime(id, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
+static int64_t es_ns(ss_clockid_t id) { return ss_clock_ns(id); }
 
 static const int DX8[8] = {1, 1, 0, -1, -1, -1, 0, 1};
 static const int DY8[8] = {0, 1, 1, 1, 0, -1, -1, -1};
@@ -194,7 +194,7 @@ int ss_solve_pass(const ss_esolve *c, const int32_t *bonds, int32_t nb, const in
 {
     if (!c || !led || (!bonds && nb > 0) || !c->release) return -1;
     (void)first_iter;
-    int64_t cpu0 = es_ns(CLOCK_THREAD_CPUTIME_ID), wall0 = es_ns(CLOCK_MONOTONIC);
+    int64_t cpu0 = es_ns(SS_CLOCK_THREAD_CPU), wall0 = es_ns(SS_CLOCK_MONOTONIC);
     for (int k = 0; k < 5; k++) es_tl[k] = 0;
     for (int n = 0; n < nb; n++) solve_bond(c, led, bonds[n]);
     if (pairs)
@@ -203,8 +203,8 @@ int ss_solve_pass(const ss_esolve *c, const int32_t *bonds, int32_t nb, const in
         for (int p = 0; p < np; p++) solve_contact(c, led, c->pair_i[p], c->pair_j[p]);
     es_tl[0] = nb; es_tl[1] = np;
     for (int k = 0; k < 5; k++) __atomic_fetch_add(&es_stats[k], es_tl[k], __ATOMIC_RELAXED);
-    __atomic_fetch_add(&es_stats[5], es_ns(CLOCK_THREAD_CPUTIME_ID) - cpu0, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&es_stats[6], es_ns(CLOCK_MONOTONIC) - wall0, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&es_stats[5], es_ns(SS_CLOCK_THREAD_CPU) - cpu0, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&es_stats[6], es_ns(SS_CLOCK_MONOTONIC) - wall0, __ATOMIC_RELAXED);
     return 0;
 }
 

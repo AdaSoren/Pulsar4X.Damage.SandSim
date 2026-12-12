@@ -19,7 +19,10 @@ When the contract changes in Pulsar4X, re-copy these files and rebuild.
 
 `git archive` of SandSim (`claude-v2-c`) at commit `1c85ab4c9135304d44c17067e506a2e8a4c194db`, limited to
 `src/SandSim.Core`, `src/SandSim.Harness`, `native/` (the C core, built with CMake into `native/build/`, which is
-git-ignored), `global.json` and the licence files. The files are unchanged.
+git-ignored), `global.json` and the licence files. The files are unchanged except for the Windows/portable-build changes of the
+plugin's Pass 3 (13 Dec 2026): `native/CMakeLists.txt` (options `SS_MARCH`, `SS_STATIC_RUNTIME`; `sandsim_c.dll` name),
+`native/src/common.h`, `contacts.c`, `solve.c` (Win32 clocks instead of `clock_gettime`) and
+`src/SandSim.Core/Native/CNative.cs` (also looks in `runtimes/<rid>/native/`). None changes behaviour on Linux.
 
 `vendor/sandsim/LICENSE` and `THIRD_PARTY.md` are the SandSim repository's own notices, kept verbatim. They mention
 parts of that repository (the SDL3/ImGui front end and its native binaries) that are **not** copied here; none of those

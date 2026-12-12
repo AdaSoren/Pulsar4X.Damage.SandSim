@@ -40,6 +40,10 @@
       <_Parameter1>PluginOutputDir</_Parameter1>
       <_Parameter2>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../src/Pulsar4X.Damage.SandSim/bin/$(Configuration)/net10.0/'))</_Parameter2>
     </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>PrebuiltDir</_Parameter1>
+      <_Parameter2>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../prebuilt/'))</_Parameter2>
+    </AssemblyAttribute>
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,8 @@
+rid: win-x64
+file: sandsim_c.dll
+sha256: 0bbc3781e44910bca0e96e756495160533cb870279fd3aca3627c9190a048051
+bytes: 766590
+compiler: x86_64-w64-mingw32-gcc-posix (GCC) 14-posix
+march: x86-64-v2
+native source sha256: d0b9d90dbceb53b89a449465e34c7dbb350ddfc38d50bac09b2c1a1169eefafb
+built: 2026-12-12T22:12:28Z by tools/build-native.sh on Linux 6.12.113+ x86_64

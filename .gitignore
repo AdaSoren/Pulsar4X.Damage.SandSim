@@ -7,3 +7,5 @@ TestResults/
 .idea/
 .vs/
 *.swp
+# tools/package.sh output
+dist/

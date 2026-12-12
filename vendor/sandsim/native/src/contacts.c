@@ -130,8 +130,8 @@ struct ss_cgrid {
 
 #include <time.h>
 static int64_t cg_stats[12];
-SS_INLINE int64_t cg_cpu_ns(void) { struct timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
-SS_INLINE int64_t cg_wall_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
+SS_INLINE int64_t cg_cpu_ns(void) { return ss_clock_ns(SS_CLOCK_THREAD_CPU); }
+SS_INLINE int64_t cg_wall_ns(void) { return ss_clock_ns(SS_CLOCK_MONOTONIC); }
 ss_cgrid *ss_cgrid_new(void) { return (ss_cgrid *)calloc(1, sizeof(ss_cgrid)); }
 
 static void cg_release(ss_cgrid *g)

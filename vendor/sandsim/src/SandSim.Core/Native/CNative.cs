@@ -7,8 +7,8 @@ namespace SandSim.Core.Native;
 
 /// <summary>
 /// P/Invoke surface of the C core (native/include/sandsim_c.h, libsandsim_c.so). Structs mirror the C ones field for
-/// field (sequential, natural alignment). The library is looked up next to this assembly first (the plugin and the
-/// test output copy it there), then SANDSIM_C_LIB (a full path), then the normal search path.
+/// field (sequential, natural alignment). SANDSIM_C_LIB (a full path) is tried first, then next to this assembly (the plugin and the
+/// test output copy it there), then its runtimes/&lt;rid&gt;/native folders, then the normal search path.
 /// </summary>
 public static unsafe class CNative
 {
@@ -28,12 +28,29 @@ public static unsafe class CNative
         var env = Environment.GetEnvironmentVariable("SANDSIM_C_LIB");
         if (!string.IsNullOrEmpty(env) && NativeLibrary.TryLoad(env, out var h0)) return h0;
         string dir = Path.GetDirectoryName(asm.Location) ?? ".";
-        foreach (var f in new[] { "libsandsim_c.so", "sandsim_c.dll", "libsandsim_c.dylib" })
-        {
-            string p = Path.Combine(dir, f);
-            if (File.Exists(p) && NativeLibrary.TryLoad(p, out var h)) return h;
-        }
+        foreach (string folder in NativeFolders(dir))
+            foreach (var f in new[] { "libsandsim_c.so", "sandsim_c.dll", "libsandsim_c.dylib" })
+            {
+                string p = Path.Combine(folder, f);
+                if (File.Exists(p) && NativeLibrary.TryLoad(p, out var h)) return h;
+            }
         return NativeLibrary.TryLoad(name, asm, path, out var h2) ? h2 : IntPtr.Zero;
+    }
+
+    /// <summary>Where the library may sit: beside SandSim.Core.dll, then the NuGet-style runtimes/&lt;rid&gt;/native folders
+    /// (the plugin's dist layout: runtimes/linux-x64/native/libsandsim_c.so, runtimes/win-x64/native/sandsim_c.dll).</summary>
+    private static string[] NativeFolders(string dir)
+    {
+        string os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux";
+        string arch = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
+        string runtimes = Path.Combine(dir, "runtimes");
+        return new[]
+        {
+            dir,
+            Path.Combine(runtimes, os + "-" + arch, "native"),
+            Path.Combine(runtimes, os, "native"),
+            Path.Combine(runtimes, RuntimeInformation.RuntimeIdentifier, "native"),
+        };
     }
 
     [DllImport("libc", EntryPoint = "setenv")] private static extern int libc_setenv(string name, string value, int overwrite);

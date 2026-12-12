@@ -16,7 +16,48 @@ dotnet build Pulsar4X.Damage.SandSim.sln -c Release
 dotnet test  Pulsar4X.Damage.SandSim.sln -c Release
 ```
 
-The C core is compiled with `-march=native`: build it on (or for) the machine that runs the game.
+A normal build compiles the C core with `-march=native` (build it on the machine that runs it). For a portable Linux and Windows package see *Cross-platform package* below.
+
+## Cross-platform package (Linux and Windows)
+
+`tools/package.sh` assembles the folder Pulsar4X loads, `dist/Pulsar4X.Damage.SandSim/` (add `--zip` for a zip beside it):
+
+```
+Pulsar4X.Damage.SandSim.dll (+ .pdb, .deps.json, .runtimeconfig.json)   the plugin
+SandSim.Core.dll, SandSim.Harness.dll (+ .pdb)                          SandSim
+Data/*.json                                                              SandSim's material data
+runtimes/linux-x64/native/libsandsim_c.so  and  libgomp.so.1             the C core, Linux
+runtimes/win-x64/native/sandsim_c.dll                                    the C core, Windows
+LICENSE, COPYING, COPYING.LESSER, THIRD_PARTY.md, licenses/, PLUGIN_COMMIT, NATIVE_BUILD_INFO
+```
+
+The folder is the same on both systems. There is no `Pulsar4X.Damage.Abstractions.dll` (the host's copy is used) and no
+machine-tuned `libsandsim_c.so` beside the plugin. SandSim finds its native library next to `SandSim.Core.dll` first (a normal
+`dotnet build`, which puts the `-march=native` build there), then in `runtimes/<rid>/native/`; Pulsar's
+`DamagePluginLoadContext` looks in the same folders. `SANDSIM_C_LIB` (a full path) overrides both. A test
+(`DistLayout_FindsThePrebuiltNativeLibrary_InTheRuntimesFolder`) loads the plugin through Pulsar's loader with only
+`runtimes/<rid>/native/` and checks that the portable library is the one used.
+
+The libraries in the package are **prebuilt**, committed under `prebuilt/<rid>/`, because the Windows one is cross-compiled and
+most machines do not have the compiler. They are portable builds: `-march=x86-64-v2` (SSE4.2; set `SS_DIST_MARCH=x86-64-v3` for
+AVX2), never `-march=native`. There are no `-ffast-math` and no FMA contraction, so the march does not change results.
+
+- `sandsim_c.dll` (PE32+, x86-64, MinGW-w64 gcc, posix threads) has libgcc, libgomp and winpthreads linked in. It imports only
+  `KERNEL32.dll` and `msvcrt.dll` (both on every Windows), and exports exactly the `ss_*` functions of `sandsim_c.h`.
+- `libsandsim_c.so` needs only libc and libm, plus `libgomp.so.1`, which ships beside it (run path `$ORIGIN`; the distributions'
+  `libgomp.a` cannot be linked into a shared library). It is built on Ubuntu 22.04 (glibc 2.35).
+
+Rebuild them (after any change under `vendor/sandsim/native`) with `tools/build-native.sh`: `--linux` needs cmake and gcc;
+`--win` needs the posix-thread MinGW-w64 gcc (Debian/Ubuntu: `gcc-mingw-w64-x86-64-posix`, i.e. `x86_64-w64-mingw32-gcc-posix`;
+`wine64`, if installed, runs the C kernel tests on the dll). The script checks imports, exports and the kernel test, and writes
+`prebuilt/<rid>/SOURCE_SHA256` (the hash of `vendor/sandsim/native` it was built from) and `BUILD_INFO`. `tools/package.sh`
+refuses libraries that do not match the current sources. The Windows dll was built on Debian 13 (gcc 14-posix) and run under
+wine (all C kernel checks passed); it has not been run under .NET on Windows yet.
+
+Windows source changes in `vendor/sandsim/native`: `common.h` has `ss_clock_ns` (Win32 clocks instead of `clock_gettime`, used by the
+diagnostic counters in `contacts.c` and `solve.c`), and `CMakeLists.txt` has `SS_MARCH`, `SS_STATIC_RUNTIME` and the `sandsim_c.dll`
+name. `sandsim_c.h` already exported with `__declspec(dllexport)` on Windows. A normal `dotnet build` on Windows is not set up
+(SandSim.Core's CMake step copies `libsandsim_c.so`); use `-p:SandSimNative=false` and the prebuilt `sandsim_c.dll`.
 
 ## Using it in Pulsar4X
 

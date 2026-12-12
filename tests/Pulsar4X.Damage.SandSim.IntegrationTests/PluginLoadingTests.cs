@@ -199,6 +199,70 @@ public class PluginLoadingTests
         var result = engine.Resolve(foreign, new DamageBatch("ship-1", 1, Array.Empty<DamageEvent>(), DateTime.MinValue), DamageBudget.Unlimited);
         Assert.That(result.Status, Is.EqualTo(DamageStatus.Failed));
     }
+
+    static readonly string PrebuiltDir = typeof(PluginLoadingTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .Single(a => a.Key == "PrebuiltDir").Value!;
+
+    /// <summary>
+    /// The dist layout (tools/package.sh): no native library beside SandSim.Core.dll, only runtimes/&lt;rid&gt;/native/ (and, on Linux,
+    /// the libgomp.so.1 shipped there). The prebuilt libraries of this repository are used, exactly as the dist carries them: the
+    /// portable build (-march=x86-64-v2), not the machine-tuned libsandsim_c.so of a normal build.
+    /// </summary>
+    [Test]
+    public void DistLayout_FindsThePrebuiltNativeLibrary_InTheRuntimesFolder()
+    {
+        string os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsLinux() ? "linux" : "";
+        if (os == "" || System.Runtime.InteropServices.RuntimeInformation.OSArchitecture != System.Runtime.InteropServices.Architecture.X64)
+            Assert.Ignore("the prebuilt libraries are linux-x64 and win-x64");
+        string rid = os + "-x64";
+        string prebuilt = Path.Combine(PrebuiltDir, rid);
+        string[] natives = os == "win" ? new[] { "sandsim_c.dll" } : new[] { "libsandsim_c.so", "libgomp.so.1" };
+        foreach (string n in natives)
+            Assert.That(File.Exists(Path.Combine(prebuilt, n)), Is.True, n);
+
+        string tmp = Path.Combine(Path.GetTempPath(), "sandsim-dist-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            CopyDirectory(PluginDir, tmp);
+            foreach (string f in Directory.GetFiles(tmp))
+            {
+                string name = Path.GetFileName(f);
+                if (name.StartsWith("libsandsim_c", StringComparison.Ordinal) || name == "sandsim_c.dll")
+                    File.Delete(f);
+            }
+            Assert.That(Directory.GetFiles(tmp, "*sandsim_c*"), Is.Empty, "nothing native may sit beside the plugin");
+            string runtimes = Path.Combine(tmp, "runtimes", rid, "native");
+            Directory.CreateDirectory(runtimes);
+            foreach (string n in natives)
+                File.Copy(Path.Combine(prebuilt, n), Path.Combine(runtimes, n));
+
+            var report = DamageEnginePluginLoader.LoadAll(DamageEnginePluginLoader.SearchPaths(tmp, Path.Combine(Path.GetTempPath(), "no-such-damage-engines")));
+            Assert.That(report.Factories.Select(f => f.Info.Id), Does.Contain("sandsim"), string.Join(" | ", report.Messages));
+            var registry = new DamageEngineRegistry();
+            report.RegisterInto(registry);
+            var engine = registry.Create("sandsim", new DamageEngineContext(new Dictionary<string, string>(), 2, _log.Add, TimeSpan.FromSeconds(30)));
+            Assert.That(engine.Info.Id, Is.EqualTo("sandsim"), string.Join(" | ", _log));
+
+            var context = AssemblyLoadContext.GetLoadContext(engine.GetType().Assembly)!;
+            var core = context.LoadFromAssemblyName(new AssemblyName("SandSim.Core"));
+            var cnative = core.GetType("SandSim.Core.Native.CNative", throwOnError: true)!;
+            Assert.That((bool)cnative.GetProperty("Available")!.GetValue(null)!, Is.True, "the C core was not found in runtimes/" + rid + "/native: " + cnative.GetProperty("Why")!.GetValue(null));
+            Assert.That((string)cnative.GetProperty("BuildInfo")!.GetValue(null)!, Does.Contain("march=x86-64-v2"), "the portable prebuilt library");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch (IOException) { /* a loaded library may still be mapped on Windows */ }
+        }
+    }
+
+    static void CopyDirectory(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (string f in Directory.GetFiles(from))
+            File.Copy(f, Path.Combine(to, Path.GetFileName(f)));
+        foreach (string d in Directory.GetDirectories(from))
+            CopyDirectory(d, Path.Combine(to, Path.GetFileName(d)));
+    }
 }
 
 /// <summary>A small ship in the shape Pulsar's ShipSceneBuilder makes: armour plates round three slots.</summary>

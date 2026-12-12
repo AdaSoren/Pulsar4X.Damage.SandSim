@@ -10,6 +10,39 @@
 #include <omp.h>
 #endif
 
+/* clock_gettime for the diagnostics counters (CLOCK_MONOTONIC wall, CLOCK_THREAD_CPUTIME_ID per-thread CPU). Windows has no
+ * clock_gettime outside winpthreads, and the plugin must not depend on libwinpthread-1.dll, so use the Win32 clocks. */
+#include <time.h>
+#if defined(_WIN32)
+#include <windows.h>
+typedef int ss_clockid_t;
+#define SS_CLOCK_MONOTONIC 1
+#define SS_CLOCK_THREAD_CPU 3
+static inline int64_t ss_clock_ns(ss_clockid_t id)
+{
+    if (id == SS_CLOCK_THREAD_CPU)
+    {
+        FILETIME c, e, k, u;
+        if (!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) return 0;
+        return (int64_t)((((uint64_t)k.dwHighDateTime << 32) | k.dwLowDateTime) + (((uint64_t)u.dwHighDateTime << 32) | u.dwLowDateTime)) * 100;
+    }
+    LARGE_INTEGER f, n;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&n);
+    return (int64_t)((double)n.QuadPart * 1e9 / (double)f.QuadPart);
+}
+#else
+typedef clockid_t ss_clockid_t;
+#define SS_CLOCK_MONOTONIC CLOCK_MONOTONIC
+#define SS_CLOCK_THREAD_CPU CLOCK_THREAD_CPUTIME_ID
+static inline int64_t ss_clock_ns(ss_clockid_t id)
+{
+    struct timespec t;
+    clock_gettime(id, &t);
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+#endif
+
 #define SS_INLINE static inline __attribute__((always_inline))
 
 /* System.Math.Max(float, float): NaN if either is NaN; +0 over -0. */
