@@ -17,7 +17,7 @@ public sealed class SandSimOptions
 
     /// <summary>
     /// Threads SandSim may use (its worker cap). Always at least 1. Order: "threads", else "sand.threads", else the context's
-    /// ThreadCount when it is above 1, else auto (<see cref="AutoThreads"/>). "auto" or 0 means auto.
+    /// ThreadCount (0 or less = auto (<see cref="AutoThreads"/>), 1 or more = that count). "auto" or 0 means auto.
     /// </summary>
     public int Threads { get; set; } = AutoThreads;
 
@@ -154,7 +154,7 @@ public sealed class SandSimOptions
             chosen = ParseThreads(sand);
             if (chosen == null) o.Ignored.Add("sand.threads");
         }
-        o.Threads = chosen ?? (threadCount > 1 ? threadCount : AutoThreads);
+        o.Threads = chosen ?? (threadCount >= 1 ? threadCount : AutoThreads);
         return o;
     }
 

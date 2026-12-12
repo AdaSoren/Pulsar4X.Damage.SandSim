@@ -22,8 +22,8 @@ public class ThreadsTests
     public void Omitted_IsAuto()
     {
         Assert.That(Auto, Is.GreaterThan(1), "this machine has more than one logical processor");
-        Assert.That(Parse(1).Threads, Is.EqualTo(Auto));
-        Assert.That(SandSimOptions.Parse(null, 1).Threads, Is.EqualTo(Auto));
+        Assert.That(Parse(0).Threads, Is.EqualTo(Auto));
+        Assert.That(SandSimOptions.Parse(null, 0).Threads, Is.EqualTo(Auto));
     }
 
     [TestCase("auto")]
@@ -61,17 +61,22 @@ public class ThreadsTests
     [TestCase("99999")]
     public void InvalidValues_AreIgnored_AndNoted(string value)
     {
-        var o = Parse(1, ("threads", value));
-        Assert.That(o.Threads, Is.EqualTo(Auto));
+        var o = Parse(0, ("threads", value));
+        Assert.That(o.Threads, Is.EqualTo(Auto), "falls back to context ThreadCount 0 = auto");
+        Assert.That(Parse(1, ("threads", value)).Threads, Is.EqualTo(1), "falls back to context ThreadCount 1");
         Assert.That(o.Ignored, Does.Contain("threads"));
     }
 
     [Test]
-    public void ContextThreadCount_AboveOne_IsUsedOnlyWhenNoOptionIsSet()
+    public void ContextThreadCount_IsUsedWhenNoOptionIsSet()
     {
         Assert.That(Parse(3).Threads, Is.EqualTo(3));
+        Assert.That(Parse(1).Threads, Is.EqualTo(1), "ThreadCount 1 = single thread");
         Assert.That(Parse(3, ("threads", "1")).Threads, Is.EqualTo(1));
+        Assert.That(Parse(1, ("threads", "auto")).Threads, Is.EqualTo(Auto));
+        Assert.That(Parse(1, ("sand.threads", "4")).Threads, Is.EqualTo(4));
         Assert.That(Parse(0).Threads, Is.EqualTo(Auto));
+        Assert.That(Parse(-1).Threads, Is.EqualTo(Auto));
     }
 
     [Test]
