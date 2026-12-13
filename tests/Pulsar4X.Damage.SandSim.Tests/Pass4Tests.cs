@@ -47,7 +47,7 @@ public class Pass4Tests
     // ---------------------------------------------------------------- caps and version
 
     [Test]
-    public void Caps_DeclareBlast_AndVersionIs040()
+    public void Caps_DeclareBlast_AndVersionIs050()
     {
         var info = SandSimDamageEngine.EngineInfo;
         Assert.That(info.Has(DamageCaps.Blast), Is.True);
@@ -58,7 +58,7 @@ public class Pass4Tests
         Assert.That(Aphe().RequiredCap, Is.EqualTo(DamageCaps.Kinetic | DamageCaps.Blast));
         Assert.That(info.Has(Aphe().RequiredCap), Is.True, "and APHE rounds with their burst");
         Assert.That(Ap().RequiredCap, Is.EqualTo(DamageCaps.Kinetic));
-        Assert.That(SandSimDamageEngine.EngineVersion, Is.EqualTo("0.4.0+sandsim.0e351fe"));
+        Assert.That(SandSimDamageEngine.EngineVersion, Is.EqualTo("0.5.0+sandsim.ddc1f1e"));
     }
 
     // ---------------------------------------------------------------- blast mapping

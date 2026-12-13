@@ -3,7 +3,7 @@
 A damage engine for [Pulsar4X](https://github.com/Pulsar4xDevs/Pulsar4x) that runs each hit through **SandSim**, a 2D
 material simulation (cells, bonds, fracture, melting, vapour). Engine id: **`sandsim`**.
 
-Version **0.4.0** (`EngineVersion` `0.4.0+sandsim.0e351fe`, SandSim `claude-v2-c` 0e351fe, Pulsar4X contract of
+Version **0.5.0** (`EngineVersion` `0.5.0+sandsim.ddc1f1e`, SandSim `claude-v2-c` ddc1f1e, Pulsar4X contract of
 `DamageBranch` 664c45947). Caps: `Kinetic | Beam | Blast | PriorHealth | Deferred | Deterministic | Replay`.
 
 Pass 1: kinetic hits only, on the ship's plan slice. Pass 2: finer default cells, slot health judged only by blocks on the
@@ -13,7 +13,9 @@ colour layers of SandSim's workbench "Game" view with "Material alpha" gas, at f
 0.4.0: blasts (`DamageCaps.Blast`) on SandSim's blast upgrades: HESH contact charges that spall the inner face of the plate
 they sit on, gas bursts, and APHE rounds (`KineticHit.InternalBurst`) that penetrate and go off inside with their
 fragments; walls of any thickness and free-standing plates break, and a burst in a liquid tank is a hydraulic ram (see
-*Blasts, HESH and APHE*).
+*Blasts, HESH and APHE*). 0.5.0 (SandSim ddc1f1e): a resolve without a replay no longer has SandSim record event frames
+(crop renders, body states, a full-grid background per launch, replay snapshots), with the same damage to the bit;
+`threads` = auto is capped at 6; SandSim's dust pass and gas finish are faster (see *Speed, 0.5.0*).
 
 ## Build
 
@@ -46,7 +48,7 @@ machine-tuned `libsandsim_c.so` beside the plugin. SandSim finds its native libr
 `DamagePluginLoadContext` looks in the same folders. `SANDSIM_C_LIB` (a full path) overrides both. A test
 (`DistLayout_FindsThePrebuiltNativeLibrary_InTheRuntimesFolder`) loads the plugin through Pulsar's loader with only
 `runtimes/<rid>/native/` and checks that the portable library is the one used. When `dist/Pulsar4X.Damage.SandSim/` exists,
-`DistLayout_ThePackagedDist_Is040_WithThePrebuiltNatives_AndResolvesABlast` checks the packaged folder itself: its files,
+`DistLayout_ThePackagedDist_Is050_WithThePrebuiltNatives_AndResolvesABlast` checks the packaged folder itself: its files,
 version (`PLUGIN_COMMIT`, `EngineVersion`), natives identical to `prebuilt/`, and a HESH blast resolved from it (so run
 `tools/package.sh` after changing the version, or that test fails on the stale dist).
 
@@ -99,8 +101,8 @@ unparsable keys are ignored and logged.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `threads` | auto | SandSim worker threads. `"auto"` (any case) or `"0"` = auto: the machine's logical processors (`Environment.ProcessorCount`). `"1"`..`"N"` = exactly that many (up to 1024). A negative or unparsable value is ignored and logged. |
-| `sand.threads` | auto | Alias of `threads`, used only when `threads` is absent or unusable. If neither is set, the context's ThreadCount is used: 0 or less = auto, 1 or more = that count (Pulsar4X from DamageBranch 6baa224c8 passes 0 for Auto and mirrors explicit counts into `threads`). |
+| `threads` | auto | SandSim worker threads. `"auto"` (any case) or `"0"` = auto: the machine's logical processors (`Environment.ProcessorCount`), **at most 6** (0.5.0: on hybrid CPUs more threads land on efficiency cores and hyper-threads and slow SandSim down). `"1"`..`"N"` = exactly that many (up to 1024), never capped. A negative or unparsable value is ignored and logged. |
+| `sand.threads` | auto | Alias of `threads`, used only when `threads` is absent or unusable. If neither is set, the context's ThreadCount is used: 0 or less = auto (at most 6), 1 or more = that count, never capped (Pulsar4X from DamageBranch 6baa224c8 passes 0 for Auto and mirrors explicit counts into `threads`). |
 | `sand.cellM` | 0 (= min(scene `CellHintM`, 0.15 m)) | Cell size, metres. Set it to use exactly that size (then still coarsened to `sand.maxCells`). See *Cell size* below. |
 | `sand.maxCells` | 250000 | The grid is coarsened until it has at most this many cells. |
 | `sand.marginM` | 0 (= max(4 cells, 1 m)) | Empty space round the ship. |
@@ -285,7 +287,10 @@ burst in the empty tank leaves it whole.
 The engine advertises `DamageCaps.Replay`. When `DamageBudget.Replay` asks for one (`Detail` not `None`),
 `DamageResult.Replay` is filled; otherwise it stays null. The replay is built from the frames SandSim already records
 while it steps a hit: health, bodies, and crop overlays over a full-grid background taken at launch. Recording never
-steps, paints or reads health, so the damage result is the same with or without it (tested). Times are seconds from the
+steps, paints or reads health, so the damage result is the same with or without it (tested). Since 0.5.0 SandSim records
+frames only for a resolve that asks for a replay (`SandSimHarness.RecordFrames`); without one it keeps only the frame
+cadence and the health reads at frame times (they update SandSim's running-minimum health), so the result is unchanged
+(`Pass5Tests`). Times are seconds from the
 start of the resolve.
 
 | Detail | Moments | Tracks | Keyframes | Frames |
@@ -319,6 +324,25 @@ start of the resolve.
 - Measured (one thread, `Full`): the Xerxes' 358 × 128 grid stays at full resolution (factor 1), 9 keyframes, about
   5.5 MiB per resolve; the Tynan (OPAS Medina) 604 × 139, factor 1, 5 keyframes, about 5.6 MiB. Recording costs well under
   0.1 s.
+
+### Speed, 0.5.0
+
+Measured on the reference laptop (i7-13620H), Release, the plugin's `-march=native` build: a 50 m x 15 m destroyer
+(Xerxes-like, 0.15 m cells, about 40k cells) with a batch of three hits (10 kg at 20 km/s on the nose, 10 kg at 5 km/s
+broadside into a LOX tank, a 30 MJ HESH charge on the port hull), fresh engine and scene each time, median of 3:
+
+| Threads | Replay | 0.4.0 | 0.5.0 |
+|---|---|---|---|
+| 1 | off | 13.20 s | 13.19 s |
+| 1 | Full | 13.15 s | 13.50 s (one run 15.4 s) |
+| 6 | off | 4.77 s | 4.22 s |
+| 6 | Full | 4.90 s | 4.33 s |
+
+Slot health is identical to the bit in every row. Most of the time (85 %) is the gas solver resolving the 20 km/s hit's
+vapour plume; frame recording was 0.13 s of 13.7 s and is 0.03 s without a replay (the health reads at frame times
+remain). An idle tail after the hits stop changing health was looked for and not found: capping each hit at 12 or 16 ms
+of simulated time gives the same damage and time as the 20 ms default, and 8 ms changes the damage without saving time, so
+there is no early exit. Six threads varies by 10-20 % between runs on this machine.
 
 ## Limitations (Pass 1, and what Passes 2 and 3 and 0.4.0 changed)
 

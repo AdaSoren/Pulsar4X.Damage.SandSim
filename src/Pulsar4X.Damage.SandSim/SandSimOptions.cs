@@ -21,8 +21,16 @@ public sealed class SandSimOptions
     /// </summary>
     public int Threads { get; set; } = AutoThreads;
 
-    /// <summary>Auto thread count: the machine's logical processors.</summary>
-    public static int AutoThreads => Math.Max(1, Environment.ProcessorCount);
+    /// <summary>Most threads "auto" picks (<see cref="AutoThreads"/>). An explicit count is not capped.</summary>
+    public const int AutoThreadsCap = 6;
+
+    /// <summary>
+    /// Auto thread count: the machine's logical processors, at most <see cref="AutoThreadsCap"/> (6). SandSim's gas and event
+    /// passes stop gaining past about the performance-core count, and on hybrid CPUs (an i7-13620H has 6 performance cores
+    /// and 16 logical processors) more threads land on efficiency cores and hyper-threads and slow each pass down. A caller
+    /// that has measured its machine (Pulsar's per-CPU tuner) passes an explicit count, which is used as given.
+    /// </summary>
+    public static int AutoThreads => Math.Clamp(Environment.ProcessorCount, 1, AutoThreadsCap);
 
     /// <summary>"sand.cellM": base cell size in metres. 0: the scene's CellHintM, capped at <see cref="ScenePlan.DefaultMaxCellM"/> (0.15 m).</summary>
     public double CellM { get; set; }

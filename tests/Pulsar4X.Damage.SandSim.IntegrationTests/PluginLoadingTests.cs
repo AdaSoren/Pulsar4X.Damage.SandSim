@@ -75,7 +75,7 @@ public class PluginLoadingTests
 
         var info = Factory.Info;
         Assert.That(info.Id, Is.EqualTo("sandsim"));
-        Assert.That(info.Version, Is.EqualTo("0.4.0+sandsim.0e351fe"));
+        Assert.That(info.Version, Is.EqualTo("0.5.0+sandsim.ddc1f1e"));
         Assert.That(info.DisplayName, Is.Not.Empty);
         Assert.That(info.Cost, Is.EqualTo(DamageCost.Slow));
         Assert.That(info.Has(DamageCaps.Kinetic | DamageCaps.PriorHealth | DamageCaps.Deferred), Is.True, info.Caps.ToString());
@@ -260,12 +260,12 @@ public class PluginLoadingTests
     static string RepoDir => Path.GetDirectoryName(Path.GetFullPath(PrebuiltDir).TrimEnd(Path.DirectorySeparatorChar))!;
 
     /// <summary>
-    /// The packaged dist (tools/package.sh, dist/Pulsar4X.Damage.SandSim/), when there is one: the layout, version 0.4.0, the prebuilt
+    /// The packaged dist (tools/package.sh, dist/Pulsar4X.Damage.SandSim/), when there is one: the layout, version 0.5.0, the prebuilt
     /// natives byte for byte, no contract or machine-tuned library, and it loads through Pulsar's loader from its own folder and resolves
     /// a HESH blast with the portable C core from runtimes/&lt;rid&gt;/native/.
     /// </summary>
     [Test]
-    public void DistLayout_ThePackagedDist_Is040_WithThePrebuiltNatives_AndResolvesABlast()
+    public void DistLayout_ThePackagedDist_Is050_WithThePrebuiltNatives_AndResolvesABlast()
     {
         string dist = Path.Combine(RepoDir, "dist", "Pulsar4X.Damage.SandSim");
         if (!Directory.Exists(dist))
@@ -277,7 +277,7 @@ public class PluginLoadingTests
             Assert.That(File.Exists(Path.Combine(dist, f)), Is.True, f);
         Assert.That(Directory.GetFiles(dist, "Pulsar4X.Damage.Abstractions*"), Is.Empty, "the dist must not ship the contract");
         Assert.That(Directory.GetFiles(dist, "*sandsim_c*"), Is.Empty, "no native library beside the plugin");
-        Assert.That(File.ReadAllLines(Path.Combine(dist, "PLUGIN_COMMIT")), Has.Some.EqualTo("version: 0.4.0"));
+        Assert.That(File.ReadAllLines(Path.Combine(dist, "PLUGIN_COMMIT")), Has.Some.EqualTo("version: 0.5.0"));
         foreach (var (rid, name) in new[] { ("linux-x64", "libsandsim_c.so"), ("linux-x64", "libgomp.so.1"), ("win-x64", "sandsim_c.dll") })
             Assert.That(File.ReadAllBytes(Path.Combine(dist, "runtimes", rid, "native", name)), Is.EqualTo(File.ReadAllBytes(Path.Combine(PrebuiltDir, rid, name))),
                 $"{rid}/{name} is the committed prebuilt library");
@@ -285,7 +285,7 @@ public class PluginLoadingTests
         var report = DamageEnginePluginLoader.LoadAll(DamageEnginePluginLoader.SearchPaths(dist, Path.Combine(Path.GetTempPath(), "no-such-damage-engines")));
         var factory = report.Factories.SingleOrDefault(f => f.Info.Id == "sandsim");
         Assert.That(factory, Is.Not.Null, string.Join(" | ", report.Messages));
-        Assert.That(factory!.Info.Version, Is.EqualTo("0.4.0+sandsim.0e351fe"));
+        Assert.That(factory!.Info.Version, Is.EqualTo("0.5.0+sandsim.ddc1f1e"));
         Assert.That(factory.Info.Has(DamageCaps.Blast | DamageCaps.Kinetic | DamageCaps.Beam), Is.True);
         if (!OperatingSystem.IsLinux() || System.Runtime.InteropServices.RuntimeInformation.OSArchitecture != System.Runtime.InteropServices.Architecture.X64)
             return;

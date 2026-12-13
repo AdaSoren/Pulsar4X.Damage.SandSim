@@ -9,7 +9,7 @@ namespace Pulsar4X.Damage.SandSim.Tests;
 
 public class ThreadsTests
 {
-    static int Auto => Math.Max(1, Environment.ProcessorCount);
+    static int Auto => Math.Min(Math.Max(1, Environment.ProcessorCount), 6);
 
     static SandSimOptions Parse(int contextThreads, params (string Key, string Value)[] pairs)
     {
@@ -34,6 +34,25 @@ public class ThreadsTests
     {
         Assert.That(Parse(1, ("threads", value)).Threads, Is.EqualTo(Auto));
         Assert.That(Parse(1, ("sand.threads", value)).Threads, Is.EqualTo(Auto));
+    }
+
+    [Test]
+    public void Auto_IsTheLogicalProcessors_CappedAtSix()
+    {
+        Assert.That(SandSimOptions.AutoThreadsCap, Is.EqualTo(6));
+        Assert.That(SandSimOptions.AutoThreads, Is.EqualTo(Math.Min(Environment.ProcessorCount, 6)));
+        Assert.That(SandSimOptions.AutoThreads, Is.InRange(1, 6));
+    }
+
+    [TestCase(8)]
+    [TestCase(16)]
+    [TestCase(32)]
+    public void AnExplicitCount_AboveTheAutoCap_IsKept(int n)
+    {
+        string v = n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Assert.That(Parse(0, ("threads", v)).Threads, Is.EqualTo(n), "threads");
+        Assert.That(Parse(0, ("sand.threads", v)).Threads, Is.EqualTo(n), "sand.threads");
+        Assert.That(Parse(n).Threads, Is.EqualTo(n), "the context's ThreadCount (Pulsar's per-CPU tuner)");
     }
 
     [TestCase("1", 1)]

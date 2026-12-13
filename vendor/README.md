@@ -27,17 +27,21 @@ When the contract changes in Pulsar4X, re-copy these files and rebuild.
 
 ## vendor/sandsim/ (LGPL-3.0, see vendor/sandsim/LICENSE, COPYING, COPYING.LESSER)
 
-SandSim (`claude-v2-c`) at commit `0e351feb11308feda4b86bbd3593e00877110817` ("Blast upgrades: thick and free-standing
-walls, liquid tanks, contact spall"), limited to `src/SandSim.Core`, `src/SandSim.Harness`, `native/` (the C core, built
-with CMake into `native/build/`, which is git-ignored), `global.json` and the licence files. It began as a `git archive` of
-`1c85ab4c9135304d44c17067e506a2e8a4c194db`; for the plugin's 0.4.0 (13 Dec 2026) the upstream diff `1c85ab4..0e351fe` of
-those paths was applied on top (`git diff 1c85ab4 0e351fe -- src/SandSim.Core src/SandSim.Harness native`, applied cleanly):
-it touches only managed code (`SandSimHarness.cs`, `Sim/SimConfig.cs`, `Sim/SimEvent.cs`, `Sim/Simulation.Blast.cs`,
-`Sim/Simulation.Metrics.cs`, `SandSim.Harness/EventSpecs.cs`, `HarnessTypes.cs`), nothing in `native/`, so the prebuilt
-libraries' `SOURCE_SHA256` still matches. The files are those of `0e351fe` except for the Windows/portable-build changes of the
-plugin's Pass 3 (13 Dec 2026), which are kept: `native/CMakeLists.txt` (options `SS_MARCH`, `SS_STATIC_RUNTIME`;
-`sandsim_c.dll` name), `native/src/common.h`, `contacts.c`, `solve.c` (Win32 clocks instead of `clock_gettime`) and
-`src/SandSim.Core/Native/CNative.cs` (also looks in `runtimes/<rid>/native/`). None changes behaviour on Linux.
+SandSim (`claude-v2-c`) at commit `ddc1f1e` ("Optimisation pass: RecordFrames opt-out, parallel dust listing, cheaper finish
+clamp"), limited to `src/SandSim.Core`, `src/SandSim.Harness`, `native/` (the C core, built with CMake into `native/build/`,
+which is git-ignored), `global.json` and the licence files. It began as a `git archive` of
+`1c85ab4c9135304d44c17067e506a2e8a4c194db`; since then each update applied the upstream diff of those paths on top
+(`git diff <old> <new> -- src/SandSim.Core src/SandSim.Harness native`, applied with `git apply --directory=vendor/sandsim`):
+- 0.4.0 (13 Dec 2026): `1c85ab4..0e351fe`, blast upgrades, managed code only (`native/` unchanged).
+- 0.5.0 (14 Dec 2026): `0e351fe..ddc1f1e`, applied cleanly: `SandSimHarness.cs`, `Sim/SimEvent.cs`, `Sim/SimProf.cs`,
+  `Sim/Simulation.Dust.cs`, `Sim/Simulation.Events.cs`, `Sim/Simulation.Frames.cs`, `Sim/Simulation.GasFlow.cs` and
+  `native/src/gas_cells.c` (the front clamp skips a `powf`; same results). Because `native/` changed, both prebuilt
+  libraries were rebuilt with `tools/build-native.sh` (new `SOURCE_SHA256`).
+
+The files are those of `ddc1f1e` except for the Windows/portable-build changes of the plugin's Pass 3 (13 Dec 2026), which
+are kept: `native/CMakeLists.txt` (options `SS_MARCH`, `SS_STATIC_RUNTIME`; `sandsim_c.dll` name), `native/src/common.h`,
+`contacts.c`, `solve.c` (Win32 clocks instead of `clock_gettime`) and `src/SandSim.Core/Native/CNative.cs` (also looks in
+`runtimes/<rid>/native/`). None changes behaviour on Linux.
 
 `vendor/sandsim/LICENSE` and `THIRD_PARTY.md` are the SandSim repository's own notices, kept verbatim. They mention
 parts of that repository (the SDL3/ImGui front end and its native binaries) that are **not** copied here; none of those

@@ -29,13 +29,15 @@ namespace Pulsar4X.Damage.SandSim;
 /// (<see cref="BlastPlanner"/>; a contact charge, HESH, spalls the hull plate's inner face), and a <see cref="KineticHit"/> with an
 /// <see cref="KineticHit.InternalBurst"/> (APHE) is followed through the hull and goes off inside with its fragments
 /// (<see cref="ApheTracker"/>, <see cref="InternalBurstPlanner"/>).</para>
+/// <para>0.5.0 (SandSim ddc1f1e): SandSim records event frames only when a replay is asked for (same damage either way), "auto"
+/// threads are capped at 6, and SandSim's own speed-ups (dust pass, gas finish).</para>
 /// </summary>
 public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurable
 {
     public const string EngineId = "sandsim";
 
     /// <summary>The adapter version and the SandSim commit it was built against (claude-v2-c).</summary>
-    public const string EngineVersion = "0.4.0+sandsim.0e351fe";
+    public const string EngineVersion = "0.5.0+sandsim.ddc1f1e";
 
     /// <summary>
     /// What the engine does. Kinetic, beam and blast hits (including APHE rounds' internal bursts and HESH contact charges); starts
@@ -176,6 +178,10 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
         int launched = 0;
         bool partial = false;
         var replay = ReplayRecorder.For(s, budget, Options.DestroyedBelow, events.Count, data.Materials);
+        // 0.5.0: SandSim records event frames (crop renders, body states, a full-grid background per launch, replay snapshots)
+        // only for the replay; without one it keeps only what the damage needs (the same health and state, see
+        // SandSimHarness.RecordFrames).
+        harness.RecordFrames = replay != null;
 
         for (int k = 0; k < events.Count && !partial; k++)
         {
