@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Pulsar4X.Damage.Abstractions;
+using SandSim.Core;
 using SandSim.Core.Harness;
 using SandSim.Core.Native;
 using SandSim.Core.Sim;
@@ -23,20 +24,25 @@ namespace Pulsar4X.Damage.SandSim;
 /// <para>Pass 2: a replay (<see cref="DamageCaps.Replay"/>) when the budget asks for one, built by <see cref="ReplayRecorder"/>
 /// from the frames SandSim records anyway.</para>
 /// <para>Pass 3: beam hits (a SandSim laser pulse, <see cref="BeamPlanner"/>), in any mix with kinetic hits; keyframes carry the
-/// phase, gas and colour layers of the workbench's Game view. Blast hits are not declared (<see cref="DamageCaps.Blast"/>), so Pulsar
-/// resolves them with its simple engine: SandSim's blast deposits detonation gas that its zero-G exterior sink sweeps away outside
-/// the hull, and its panel check did not load the plan's walls even for a burst inside the hull (see the README).</para>
+/// phase, gas and colour layers of the workbench's Game view.</para>
+/// <para>0.4.0 (SandSim 0e351fe): blasts (<see cref="DamageCaps.Blast"/>). A <see cref="BlastHit"/> becomes a SandSim blast
+/// (<see cref="BlastPlanner"/>; a contact charge, HESH, spalls the hull plate's inner face), and a <see cref="KineticHit"/> with an
+/// <see cref="KineticHit.InternalBurst"/> (APHE) is followed through the hull and goes off inside with its fragments
+/// (<see cref="ApheTracker"/>, <see cref="InternalBurstPlanner"/>).</para>
 /// </summary>
 public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurable
 {
     public const string EngineId = "sandsim";
 
     /// <summary>The adapter version and the SandSim commit it was built against (claude-v2-c).</summary>
-    public const string EngineVersion = "0.3.0+sandsim.1c85ab4";
+    public const string EngineVersion = "0.4.0+sandsim.0e351fe";
 
-    /// <summary>What the engine does. Kinetic and beam hits (not blasts); starts from Pulsar's health; resolves off the calling thread; records replays.</summary>
-    public const DamageCaps EngineCaps = DamageCaps.Kinetic | DamageCaps.Beam | DamageCaps.PriorHealth | DamageCaps.Deferred | DamageCaps.Deterministic
-                                         | DamageCaps.Replay;
+    /// <summary>
+    /// What the engine does. Kinetic, beam and blast hits (including APHE rounds' internal bursts and HESH contact charges); starts
+    /// from Pulsar's health; resolves off the calling thread; records replays.
+    /// </summary>
+    public const DamageCaps EngineCaps = DamageCaps.Kinetic | DamageCaps.Beam | DamageCaps.Blast | DamageCaps.PriorHealth | DamageCaps.Deferred
+                                         | DamageCaps.Deterministic | DamageCaps.Replay;
 
     public static DamageEngineInfo EngineInfo { get; } = new(EngineId, EngineVersion, "SandSim (2D material simulation)", EngineCaps, DamageCost.Slow);
 
@@ -181,6 +187,7 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
             double window;
             ReplayRay? ray = null;
             double rayUntilS = 0;
+            InternalBurstSpec? burst = null;
             switch (e)
             {
                 case KineticHit hit:
@@ -189,6 +196,7 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
                     var kp = KineticPlanner.Plan(hit, plan, data.Materials, Options.ProjectileMaterial, projectile, data.Config.SlabDepthM, k);
                     (spec, miss) = (kp.Spec, kp.Miss);
                     window = kp.CrossingS * 1.5 + Options.SettleS;
+                    burst = hit.InternalBurst;
                     break;
                 }
                 case BeamHit beam:
@@ -204,8 +212,21 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
                     }
                     break;
                 }
+                case BlastHit blast:
+                {
+                    var bp = BlastPlanner.Plan(blast, plan, data.Config.SlabDepthM, k, s.FirstSolid);
+                    (spec, miss) = (bp.Spec, bp.Miss);
+                    window = Options.BlastWatchS + Options.SettleS;
+                    if (bp.Spec is { } b)
+                    {
+                        // The replay draws the burst's line to the hull while it is watched.
+                        ray = new ReplayRay(new Vec3d(b.CenterXM, b.CenterYM, 0), new Vec3d(bp.SurfaceM.X, bp.SurfaceM.Y, 0), bp.SlabEnergyJ);
+                        rayUntilS = Options.BlastWatchS;
+                    }
+                    break;
+                }
                 default:
-                    // BlastHit and anything newer: not declared in EngineCaps, so Pulsar does not send them here.
+                    // Anything newer than this engine: not declared in EngineCaps, so Pulsar does not send it here.
                     notes.Add($"hit {k}: {e?.GetType().Name ?? "null"} is not supported, skipped");
                     continue;
             }
@@ -221,7 +242,17 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
                 continue;
             }
             launched++;
-            window = Math.Min(Options.MaxEventSimS, window);
+            ApheTracker? aphe = null;
+            if (burst != null && spec is ProjectileSpec penetrator)
+            {
+                aphe = ApheTracker.Start(harness.Sim, eventId, burst, penetrator, plan, s.FirstSolid);
+                if (aphe == null)
+                    notes.Add($"hit {k}: SandSim made no penetrator body to follow; the round's burst was dropped");
+            }
+            var extras = new List<ReplayExtra>();
+            // Simulated-time cap of the current phase (an APHE burst starts a new one) and the end of the hit's own window.
+            double capT = t0 + Options.MaxEventSimS;
+            double windowEnd = t0 + Math.Min(Options.MaxEventSimS, window);
             while (true)
             {
                 if (ct.IsCancellationRequested)
@@ -232,16 +263,31 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
                     notes.Add($"wall-time budget {limit.Value.TotalMilliseconds:0} ms reached during hit {k}");
                     break;
                 }
-                var step = harness.Step(Options.StepS);
+                double before = harness.SimTime;
+                var step = harness.Step(aphe?.NextStep(before, Options.StepS) ?? Options.StepS);
                 if (step.Status == StepStatus.Failed)
                     return Fail($"SandSim step failed during hit {k}: {harness.Sim.LastError}");
-                double elapsed = harness.SimTime - t0;
-                if (elapsed >= Options.MaxEventSimS - 1e-12)
+                double simT = harness.SimTime;
+                string? why = aphe?.Observe(before);
+                if (why == null && aphe is { Waiting: true } && simT >= capT - 1e-12)
+                    why = "cap";
+                if (why != null)
+                {
+                    FireBurst(harness, plan, data, aphe!, why, k, notes, extras);
+                    // The burst gets its own watch and its own simulated-time cap.
+                    capT = simT + Options.MaxEventSimS;
+                    windowEnd = Math.Min(capT, Math.Max(windowEnd, simT + Options.BlastWatchS + Options.SettleS));
+                }
+                if (simT >= capT - 1e-12)
                     break;
-                if (elapsed >= window - 1e-12 && !AnyActive(harness))
+                if (simT >= windowEnd - 1e-12 && aphe is not { Waiting: true } && !AnyActive(harness))
                     break;
             }
-            replay?.AfterHit(k, eventId, t0, spec, ray, rayUntilS);
+            if (aphe != null && !aphe.Fired && !partial)
+                notes.Add(aphe.ContactS == null
+                    ? $"hit {k}: the APHE round never touched the hull; its fuze did not arm (no burst)"
+                    : $"hit {k}: the APHE round's burst did not happen");
+            replay?.AfterHit(k, eventId, t0, spec, ray, rayUntilS, extras);
         }
         if (ct.IsCancellationRequested)
             return Cancelled();
@@ -275,12 +321,48 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
             Array.Empty<Breach>(), Array.Empty<DebrisBody>(), Replay: recorded, Message: message);
     }
 
-    static bool AnyActive(ISimHarness harness)
+    /// <summary>
+    /// Whether an event other than a blast is still pending or running. SandSim keeps a blast "running" for 50 ms of wall checks
+    /// (its <c>BlastWatchS</c>); the engine steps a blast for <see cref="SandSimOptions.BlastWatchS"/> instead, and the blast's
+    /// event carries on through the next hit's steps.
+    /// </summary>
+    static bool AnyActive(SandSimHarness harness)
     {
-        foreach (var e in harness.Events)
-            if (e.State is EventState.Pending or EventState.Running)
+        foreach (var e in harness.Sim.Events)
+            if (e.Active && e.Spec is not BlastSpec)
                 return true;
         return false;
+    }
+
+    /// <summary>Launches an APHE round's burst (<see cref="InternalBurstPlanner"/>) where <paramref name="aphe"/> says it is.</summary>
+    static void FireBurst(SandSimHarness harness, ScenePlan plan, SimData data, ApheTracker aphe, string why, int k, List<string> notes,
+        List<ReplayExtra> extras)
+    {
+        aphe.MarkFired();
+        double finest = plan.CellM / (1 << Math.Clamp(data.Config.MaxRung, 0, 20));
+        var bp = InternalBurstPlanner.Plan(aphe.Burst, aphe.PositionM, aphe.VelocityMs, aphe.Line, plan.CellM, data.Config.SlabDepthM, finest, k);
+        double now = harness.SimTime;
+        var at = new Vec3d(aphe.PositionM.X, aphe.PositionM.Y, 0);
+        string when = aphe.ContactS is double c
+            ? string.Create(CultureInfo.InvariantCulture, $", {(now - c) * 1000:0.###} ms after contact")
+            : "";
+        extras.Add(new ReplayExtra(now, $"hit {k}: burst ({why}{when})", null, "blast", at, bp.SlabEnergyJ));
+        if (bp.Blast != null && !harness.TryLaunchEvent(bp.Blast, out _, out string? error))
+            notes.Add($"hit {k}: SandSim refused the burst: {error}");
+        int fragments = 0, refused = 0;
+        foreach (var f in bp.Fragments)
+        {
+            if (harness.TryLaunchEvent(f, out int id, out _))
+            {
+                fragments++;
+                extras.Add(new ReplayExtra(now, null, id, "fragment", new Vec3d(f.StartXM, f.StartYM, 0), 0.5 * f.MassKg!.Value * f.SpeedMs * f.SpeedMs));
+            }
+            else
+                refused++;
+        }
+        string refusedNote = refused > 0 ? $", {refused} refused" : "";
+        notes.Add(string.Create(CultureInfo.InvariantCulture,
+            $"hit {k}: burst ({why}{when}) at ({aphe.PositionM.X:0.##}, {aphe.PositionM.Y:0.##}) m, {bp.SlabEnergyJ:0.###e0} J and {fragments} fragment slug(s) in the slab{refusedNote}"));
     }
 
     static DamageResult Fail(string message) => DamageResult.Empty(EngineId, DamageStatus.Failed, message);

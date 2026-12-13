@@ -8,7 +8,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>Pulsar4X.Damage.SandSim</RootNamespace>
     <AssemblyName>Pulsar4X.Damage.SandSim</AssemblyName>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
     <Product>Pulsar4X.Damage.SandSim</Product>
     <Description>SandSim (2D material simulation) damage engine for Pulsar4X.</Description>
     <!-- A plugin: everything it needs is copied beside it, so the folder loads in place. -->

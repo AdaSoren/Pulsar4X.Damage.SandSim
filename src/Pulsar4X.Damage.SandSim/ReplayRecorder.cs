@@ -32,6 +32,18 @@ namespace Pulsar4X.Damage.SandSim;
 /// </list>
 /// Times are seconds from the start of the resolve.
 /// </summary>
+/// <summary>
+/// Something a hit set off besides its own event, for the replay: an APHE round's burst (a moment, and a one-point track of kind
+/// "blast") or one of its fragment slugs (a track of kind "fragment" following SandSim's body of event <paramref name="EventId"/>).
+/// </summary>
+/// <param name="SimTimeS">SandSim time it was launched, s.</param>
+/// <param name="Moment">Label of the moment to add; null for none.</param>
+/// <param name="EventId">SandSim event to follow (a fragment slug); null for a single point.</param>
+/// <param name="Kind">Track kind.</param>
+/// <param name="At">Where it starts.</param>
+/// <param name="EnergyJ">Energy it carries into the slab, J.</param>
+internal sealed record ReplayExtra(double SimTimeS, string? Moment, int? EventId, string Kind, Vec3d At, double EnergyJ = 0);
+
 internal sealed class ReplayRecorder
 {
     public const int DefaultMaxFrames = 240;
@@ -160,7 +172,9 @@ internal sealed class ReplayRecorder
 
     /// <summary>Reads what SandSim recorded of hit <paramref name="hit"/> (event <paramref name="eventId"/>, launched at <paramref name="startS"/>).</summary>
     /// <paramref name="ray"/> is drawn in every frame of the hit up to <paramref name="rayUntilS"/> after its launch (a beam's line).
-    public void AfterHit(int hit, int eventId, double startS, EventSpec spec, ReplayRay? ray = null, double rayUntilS = 0)
+    /// <paramref name="extras"/>: what else the hit launched (an APHE round's burst and fragment slugs), as moments and tracks.
+    public void AfterHit(int hit, int eventId, double startS, EventSpec spec, ReplayRay? ray = null, double rayUntilS = 0,
+        IReadOnlyList<ReplayExtra>? extras = null)
     {
         var sim = _harness.Sim;
         double now = _harness.SimTime;
@@ -184,7 +198,7 @@ internal sealed class ReplayRecorder
         var health = new Dictionary<int, double>(_componentStart);
         var times = new List<double> { startS - _simStart };
         var points = new List<Vec3d> { StartOf(spec) };
-        string trackKind = spec is LaserSpec ? "beam" : "projectile";
+        string trackKind = spec switch { LaserSpec => "beam", BlastSpec => "blast", _ => "projectile" };
         if (spec is LaserSpec && ray != null)
         {
             times.Add(startS - _simStart + rayUntilS);
@@ -231,6 +245,43 @@ internal sealed class ReplayRecorder
         {
             _samples[impact].Impact = true;
             _moments.Add(new ReplayMoment(_samples[impact].TimeS, $"hit {hit}: impact"));
+        }
+
+        // Extras: a burst is a moment (and a one-point "blast" track); a fragment slug is a track of its own.
+        int fragment = 0;
+        foreach (var x in extras ?? Array.Empty<ReplayExtra>())
+        {
+            double tx = Math.Min(x.SimTimeS, now) - _simStart;
+            if (x.Moment != null)
+                _moments.Add(new ReplayMoment(tx, x.Moment));
+            if (_detail < ReplayDetail.Keyframes)
+                continue;
+            if (x.EventId is not int id)
+            {
+                _tracks.Add(new ReplayTrack($"hit{hit}.burst", x.Kind, new[] { tx }, new[] { x.At }));
+                continue;
+            }
+            var ev = sim.Events.FirstOrDefault(e => e.Id == id);
+            int bodyId = -1;
+            if (ev != null && ev.Frames.Count > 0)
+                foreach (var b in ev.Frames[0].Bodies)
+                    if (b.EventId == id && b.Kind == BodyKind.Projectile) { bodyId = b.Id; break; }
+            var ft = new List<double> { tx };
+            var fp = new List<Vec3d> { x.At };
+            foreach (var f in frames)
+            {
+                double t = Math.Min(f.Time, now) - _simStart;
+                if (t <= ft[^1]) continue;
+                foreach (var b in f.Bodies)
+                    if (b.Id == bodyId)
+                    {
+                        ft.Add(t);
+                        fp.Add(new Vec3d(b.XM, b.YM, 0));
+                        break;
+                    }
+            }
+            var (fT, fP) = Thin(ft, fp, _maxFrames);
+            _tracks.Add(new ReplayTrack($"hit{hit}.{x.Kind}{fragment++}", x.Kind, fT, fP));
         }
 
         if (_detail >= ReplayDetail.Keyframes)
@@ -561,6 +612,7 @@ internal sealed class ReplayRecorder
     {
         ProjectileSpec p => new Vec3d(p.StartXM, p.StartYM, 0),
         LaserSpec l => new Vec3d(l.OriginXM, l.OriginYM, 0),
+        BlastSpec b => new Vec3d(b.CenterXM, b.CenterYM, 0),
         _ => new Vec3d(0, 0, 0),
     };
 

@@ -39,25 +39,24 @@ public class Pass3Tests
     // ---------------------------------------------------------------- caps
 
     [Test]
-    public void Caps_DeclareBeam_NotBlast_AndKeepTheRest()
+    public void Caps_DeclareBeam_AndKeepTheRest()
     {
         var info = SandSimDamageEngine.EngineInfo;
         Assert.That(info.Has(DamageCaps.Kinetic | DamageCaps.Beam), Is.True);
         Assert.That(info.Has(DamageCaps.PriorHealth | DamageCaps.Deferred | DamageCaps.Deterministic | DamageCaps.Replay), Is.True);
-        Assert.That(info.Has(DamageCaps.Blast), Is.False, "blasts stay with Pulsar's simple engine (see the README)");
         Assert.That(info.Has(DamageCaps.Breaches) || info.Has(DamageCaps.Debris) || info.Has(DamageCaps.StateBlob), Is.False);
         Assert.That(info.Has(Beam().RequiredCap), Is.True, "Pulsar keeps beam hits on this engine");
-        Assert.That(info.Has(Blast().RequiredCap), Is.False, "and sends blast hits to the simple engine");
-        Assert.That(SandSimDamageEngine.EngineVersion, Does.StartWith("0.3.0+sandsim."));
+        Assert.That(info.Has(Blast().RequiredCap), Is.True, "and, since 0.4.0, blast hits (Pass4Tests)");
     }
 
     [Test]
-    public void ABlastSentAnyway_IsSkippedAndNoted_AndTheRestOfTheBatchRuns()
+    public void ABlastAndABeam_InOneBatch_BothRun()
     {
         var r = Run(TestScenes.Engine(), TestScenes.Conformance(), null, Blast(1e12, 0.5), Beam(5e9));
         Assert.That(r.Status, Is.EqualTo(DamageStatus.Completed), r.Message);
-        Assert.That(r.Message, Does.Contain("1/2 hit(s) simulated").And.Contain("hit 0: BlastHit is not supported"));
-        Assert.That(r.Components, Is.Not.Empty, "the beam still did its damage");
+        Assert.That(r.Message, Does.Contain("2/2 hit(s) simulated"));
+        Assert.That(r.Message, Does.Not.Contain("not supported"));
+        Assert.That(r.Components, Is.Not.Empty);
     }
 
     // ---------------------------------------------------------------- beam mapping

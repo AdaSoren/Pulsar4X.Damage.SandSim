@@ -168,6 +168,30 @@ public sealed class SandSimDamageScene : IDamageScene
         return result;
     }
 
+    /// <summary>
+    /// A <see cref="HullProbe"/> over the live world: the distance from <paramref name="from"/> along <paramref name="dir"/> to the
+    /// first cell holding solid matter (a sub-cell plate counts), sampled every quarter cell; null when there is none within
+    /// <paramref name="maxM"/>.
+    /// </summary>
+    internal double? FirstSolid(Vec2d from, Vec2d dir, double maxM)
+    {
+        var w = Harness?.Sim.W;
+        if (w == null || !(maxM >= 0) || !double.IsFinite(maxM))
+            return null;
+        double step = 0.25 * w.Cell;
+        int n = (int)Math.Min(1_000_000, Math.Ceiling(maxM / step));
+        for (int i = 0; i <= n; i++)
+        {
+            double t = Math.Min(i * step, maxM);
+            if (!w.CellAt(from.X + dir.X * t, from.Y + dir.Y * t, out int x, out int y))
+                continue;
+            int c = w.Idx(x, y);
+            if (w.Kind[c] == CellKind.Solid && w.Mass[c] > 0)
+                return t;
+        }
+        return null;
+    }
+
     public void Dispose()
     {
         Disposed = true;

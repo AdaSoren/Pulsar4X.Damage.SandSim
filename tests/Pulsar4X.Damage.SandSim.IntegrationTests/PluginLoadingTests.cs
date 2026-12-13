@@ -75,12 +75,12 @@ public class PluginLoadingTests
 
         var info = Factory.Info;
         Assert.That(info.Id, Is.EqualTo("sandsim"));
-        Assert.That(info.Version, Does.StartWith("0.3.0"));
+        Assert.That(info.Version, Is.EqualTo("0.4.0+sandsim.0e351fe"));
         Assert.That(info.DisplayName, Is.Not.Empty);
         Assert.That(info.Cost, Is.EqualTo(DamageCost.Slow));
         Assert.That(info.Has(DamageCaps.Kinetic | DamageCaps.PriorHealth | DamageCaps.Deferred), Is.True, info.Caps.ToString());
         Assert.That(info.Has(DamageCaps.Beam | DamageCaps.Replay | DamageCaps.Deterministic), Is.True, info.Caps.ToString());
-        Assert.That(info.Has(DamageCaps.Blast), Is.False, "blasts fall back to Pulsar's simple engine");
+        Assert.That(info.Has(DamageCaps.Blast), Is.True, "0.4.0 resolves blasts (HESH, gas bursts) and APHE bursts");
         // nothing it skipped is about this plugin's own DLL
         Assert.That(_report.Messages.Where(m => m.Contains("Pulsar4X.Damage.SandSim.dll")), Is.Empty);
     }
@@ -219,6 +219,90 @@ public class PluginLoadingTests
             Assert.That(k.CellColour, Has.Length.EqualTo(n));
         }
         Assert.That(replay.Keyframes[0].CellPhase!.Count(p => p == (byte)ReplayCellPhase.Solid), Is.GreaterThan(0));
+    }
+
+    /// <summary>0.4.0 through Pulsar's loader: a HESH contact charge and an APHE round (with its burst and fragments) against an
+    /// inert round of the same mass and speed.</summary>
+    [Test]
+    public void HeshAndAphe_EndToEnd_ThroughTheLoadedPlugin()
+    {
+        var engine = CreateThroughRegistry();
+        var ship = TestShip.Scene();
+        var fromPort = new ImpactGeometry("plan", new Vec3d(-0.5, 100, 0), new Vec3d(0, -1, 0));
+        var inert = new KineticHit(fromPort, 20, new Vec3d(0, -3000, 0), SourceId: "test-ap");
+        var aphe = inert with { SourceId = "test-aphe", InternalBurst = new InternalBurstSpec(2e7, 0.001, 100, 0.05, 1200) };
+        var hesh = new BlastHit(fromPort, 3e7, 0, "test-hesh") { IsContact = true, PadRadiusM = 0.15 };
+        Assert.That(engine.Info.Has(aphe.RequiredCap) && engine.Info.Has(hesh.RequiredCap), Is.True, "Pulsar hands both to this engine");
+
+        DamageResult Resolve(params DamageEvent[] hits)
+        {
+            using var scene = engine.PrepareScene(ship, null);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var batch = new DamageBatch("ship-1", 42, hits, new DateTime(2050, 1, 1));
+            return engine.ResolveAsync(scene, batch, DamageBudget.Unlimited, cts.Token).GetAwaiter().GetResult();
+        }
+
+        var squash = Resolve(hesh);
+        TestContext.Progress.WriteLine(squash.Message);
+        Assert.That(squash.Status, Is.EqualTo(DamageStatus.Completed), squash.Message);
+        Assert.That(squash.EngineId, Is.EqualTo("sandsim"));
+        Assert.That(squash.Components.Select(c => c.SlotId), Has.Some.EqualTo("plate.port"), "the plate under the charge spalls: " + squash.Message);
+
+        var plain = Resolve(inert);
+        var burst = Resolve(aphe);
+        TestContext.Progress.WriteLine(burst.Message);
+        Assert.That(burst.Status, Is.EqualTo(DamageStatus.Completed), burst.Message);
+        Assert.That(burst.Message, Does.Contain("burst (fuze"), burst.Message);
+        float Loss(DamageResult r) => r.Components.Sum(c => c.PriorHealth - c.NewHealth);
+        Assert.That(Loss(burst), Is.GreaterThan(Loss(plain)), $"APHE {burst.Message} | inert {plain.Message}");
+    }
+
+    static string RepoDir => Path.GetDirectoryName(Path.GetFullPath(PrebuiltDir).TrimEnd(Path.DirectorySeparatorChar))!;
+
+    /// <summary>
+    /// The packaged dist (tools/package.sh, dist/Pulsar4X.Damage.SandSim/), when there is one: the layout, version 0.4.0, the prebuilt
+    /// natives byte for byte, no contract or machine-tuned library, and it loads through Pulsar's loader from its own folder and resolves
+    /// a HESH blast with the portable C core from runtimes/&lt;rid&gt;/native/.
+    /// </summary>
+    [Test]
+    public void DistLayout_ThePackagedDist_Is040_WithThePrebuiltNatives_AndResolvesABlast()
+    {
+        string dist = Path.Combine(RepoDir, "dist", "Pulsar4X.Damage.SandSim");
+        if (!Directory.Exists(dist))
+            Assert.Ignore("no packaged dist (run tools/package.sh)");
+        foreach (string f in new[] { "Pulsar4X.Damage.SandSim.dll", "Pulsar4X.Damage.SandSim.deps.json", "SandSim.Core.dll", "SandSim.Harness.dll",
+                     "Data/materials.json", "Data/reactions.json", "Data/sim.json", "Data/health.json",
+                     "runtimes/linux-x64/native/libsandsim_c.so", "runtimes/linux-x64/native/libgomp.so.1", "runtimes/win-x64/native/sandsim_c.dll",
+                     "LICENSE", "COPYING", "COPYING.LESSER", "THIRD_PARTY.md", "PLUGIN_COMMIT", "NATIVE_BUILD_INFO" })
+            Assert.That(File.Exists(Path.Combine(dist, f)), Is.True, f);
+        Assert.That(Directory.GetFiles(dist, "Pulsar4X.Damage.Abstractions*"), Is.Empty, "the dist must not ship the contract");
+        Assert.That(Directory.GetFiles(dist, "*sandsim_c*"), Is.Empty, "no native library beside the plugin");
+        Assert.That(File.ReadAllLines(Path.Combine(dist, "PLUGIN_COMMIT")), Has.Some.EqualTo("version: 0.4.0"));
+        foreach (var (rid, name) in new[] { ("linux-x64", "libsandsim_c.so"), ("linux-x64", "libgomp.so.1"), ("win-x64", "sandsim_c.dll") })
+            Assert.That(File.ReadAllBytes(Path.Combine(dist, "runtimes", rid, "native", name)), Is.EqualTo(File.ReadAllBytes(Path.Combine(PrebuiltDir, rid, name))),
+                $"{rid}/{name} is the committed prebuilt library");
+
+        var report = DamageEnginePluginLoader.LoadAll(DamageEnginePluginLoader.SearchPaths(dist, Path.Combine(Path.GetTempPath(), "no-such-damage-engines")));
+        var factory = report.Factories.SingleOrDefault(f => f.Info.Id == "sandsim");
+        Assert.That(factory, Is.Not.Null, string.Join(" | ", report.Messages));
+        Assert.That(factory!.Info.Version, Is.EqualTo("0.4.0+sandsim.0e351fe"));
+        Assert.That(factory.Info.Has(DamageCaps.Blast | DamageCaps.Kinetic | DamageCaps.Beam), Is.True);
+        if (!OperatingSystem.IsLinux() || System.Runtime.InteropServices.RuntimeInformation.OSArchitecture != System.Runtime.InteropServices.Architecture.X64)
+            return;
+        var registry = new DamageEngineRegistry();
+        report.RegisterInto(registry);
+        var engine = registry.Create("sandsim", new DamageEngineContext(new Dictionary<string, string>(), 2, _log.Add, TimeSpan.FromSeconds(30)));
+        Assert.That(engine.Info.Id, Is.EqualTo("sandsim"), string.Join(" | ", _log));
+        var context = AssemblyLoadContext.GetLoadContext(engine.GetType().Assembly)!;
+        Assert.That(Path.GetDirectoryName(engine.GetType().Assembly.Location), Is.EqualTo(Path.GetFullPath(dist)));
+        using var scene = engine.PrepareScene(TestShip.Scene(), null);
+        var cnative = context.LoadFromAssemblyName(new AssemblyName("SandSim.Core")).GetType("SandSim.Core.Native.CNative", throwOnError: true)!;
+        Assert.That((bool)cnative.GetProperty("Available")!.GetValue(null)!, Is.True, "C core: " + cnative.GetProperty("Why")!.GetValue(null));
+        Assert.That((string)cnative.GetProperty("BuildInfo")!.GetValue(null)!, Does.Contain("march=x86-64-v2"), "the portable prebuilt library");
+        var hesh = new BlastHit(new ImpactGeometry("plan", new Vec3d(-0.5, 100, 0), new Vec3d(0, -1, 0)), 3e7, 0) { IsContact = true, PadRadiusM = 0.15 };
+        var result = engine.Resolve(scene, new DamageBatch("ship-1", 42, new DamageEvent[] { hesh }, new DateTime(2050, 1, 1)), DamageBudget.Unlimited);
+        Assert.That(result.Status, Is.EqualTo(DamageStatus.Completed), result.Message);
+        Assert.That(result.Components.Select(c => c.SlotId), Has.Some.EqualTo("plate.port"), result.Message);
     }
 
     [Test]

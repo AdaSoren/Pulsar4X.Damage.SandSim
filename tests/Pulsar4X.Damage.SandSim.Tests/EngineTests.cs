@@ -26,7 +26,7 @@ public class EngineTests
         Assert.That(info.Cost, Is.EqualTo(DamageCost.Slow));
         Assert.That(info.Has(DamageCaps.Kinetic | DamageCaps.Deferred | DamageCaps.PriorHealth | DamageCaps.Deterministic), Is.True);
         Assert.That(info.Has(DamageCaps.Beam), Is.True, "Pass 3 resolves beam hits too");
-        Assert.That(info.Has(DamageCaps.Blast), Is.False, "blasts stay with Pulsar's simple engine");
+        Assert.That(info.Has(DamageCaps.Blast), Is.True, "0.4.0 resolves blasts, HESH and APHE bursts too");
         Assert.That(info.Has(DamageCaps.StateBlob), Is.False);
     }
 

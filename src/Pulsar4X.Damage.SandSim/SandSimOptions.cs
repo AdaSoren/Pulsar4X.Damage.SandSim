@@ -45,6 +45,13 @@ public sealed class SandSimOptions
     /// </summary>
     public double MaxBeamPulseS { get; set; } = 0.01;
 
+    /// <summary>
+    /// "sand.blastWatchS": simulated time a blast (a <see cref="Abstractions.BlastHit"/>, or an APHE round's internal burst) is
+    /// stepped after it goes off, seconds, plus <see cref="SettleS"/>, capped at <see cref="MaxEventSimS"/>. SandSim keeps a blast
+    /// event "running" for 50 ms of wall checks; the engine stops on this instead (the event carries on into the next hit).
+    /// </summary>
+    public double BlastWatchS { get; set; } = 0.008;
+
     /// <summary>"sand.stepS": outer step, seconds (the wall-time budget and cancellation are checked between steps).</summary>
     public double StepS { get; set; } = 2.5e-4;
 
@@ -130,6 +137,7 @@ public sealed class SandSimOptions
                     "maxeventsims" => Double(value, 1e-6, 10, v => o.MaxEventSimS = v),
                     "maxbeampulses" => Double(value, 1e-6, 10, v => o.MaxBeamPulseS = v),
                     "settles" => Double(value, 0, 10, v => o.SettleS = v),
+                    "blastwatchs" => Double(value, 0, 10, v => o.BlastWatchS = v),
                     "steps" => Double(value, 1e-7, 1, v => o.StepS = v),
                     "maxwalls" => Double(value, 0, 1e6, v => o.MaxWallS = v),
                     "destroyedbelow" => Double(value, 0, 1, v => o.DestroyedBelow = v),
@@ -247,7 +255,7 @@ public sealed class SandSimOptions
     {
         string cell = CellM > 0 ? CellM.ToString("R", CultureInfo.InvariantCulture) : "auto";
         string text = FormattableString.Invariant(
-            $"threads={Threads} cellM={cell} maxCells={MaxCells} maxEventSimS={MaxEventSimS} maxBeamPulseS={MaxBeamPulseS} settleS={SettleS} stepS={StepS} maxWallS={MaxWallS} reportArmor={(ReportArmor is bool r ? (r ? "true" : "false") : "auto")} native={Native}");
+            $"threads={Threads} cellM={cell} maxCells={MaxCells} maxEventSimS={MaxEventSimS} maxBeamPulseS={MaxBeamPulseS} settleS={SettleS} blastWatchS={BlastWatchS} stepS={StepS} maxWallS={MaxWallS} reportArmor={(ReportArmor is bool r ? (r ? "true" : "false") : "auto")} native={Native}");
         return SimConfig.Count > 0 ? text + " simConfig={" + string.Join(",", SimConfig) + "}" : text;
     }
 }
