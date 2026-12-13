@@ -39,6 +39,12 @@ public sealed class SandSimOptions
     /// <summary>"sand.settleS": simulated time stepped after a projectile has crossed the ship, seconds.</summary>
     public double SettleS { get; set; } = 0.004;
 
+    /// <summary>
+    /// "sand.maxBeamPulseS": longest simulated beam pulse, seconds. A longer <see cref="Abstractions.BeamHit.DurationS"/> (Pulsar's
+    /// beam weapons fire one-second pulses) is compressed to this with its energy kept. Kept below <see cref="MaxEventSimS"/>.
+    /// </summary>
+    public double MaxBeamPulseS { get; set; } = 0.01;
+
     /// <summary>"sand.stepS": outer step, seconds (the wall-time budget and cancellation are checked between steps).</summary>
     public double StepS { get; set; } = 2.5e-4;
 
@@ -122,6 +128,7 @@ public sealed class SandSimOptions
                     "maxcells" => Int(value, 1000, 50_000_000, v => o.MaxCells = v),
                     "marginm" => Double(value, 0, 1000, v => o.MarginM = v),
                     "maxeventsims" => Double(value, 1e-6, 10, v => o.MaxEventSimS = v),
+                    "maxbeampulses" => Double(value, 1e-6, 10, v => o.MaxBeamPulseS = v),
                     "settles" => Double(value, 0, 10, v => o.SettleS = v),
                     "steps" => Double(value, 1e-7, 1, v => o.StepS = v),
                     "maxwalls" => Double(value, 0, 1e6, v => o.MaxWallS = v),
@@ -240,7 +247,7 @@ public sealed class SandSimOptions
     {
         string cell = CellM > 0 ? CellM.ToString("R", CultureInfo.InvariantCulture) : "auto";
         string text = FormattableString.Invariant(
-            $"threads={Threads} cellM={cell} maxCells={MaxCells} maxEventSimS={MaxEventSimS} settleS={SettleS} stepS={StepS} maxWallS={MaxWallS} reportArmor={(ReportArmor is bool r ? (r ? "true" : "false") : "auto")} native={Native}");
+            $"threads={Threads} cellM={cell} maxCells={MaxCells} maxEventSimS={MaxEventSimS} maxBeamPulseS={MaxBeamPulseS} settleS={SettleS} stepS={StepS} maxWallS={MaxWallS} reportArmor={(ReportArmor is bool r ? (r ? "true" : "false") : "auto")} native={Native}");
         return SimConfig.Count > 0 ? text + " simConfig={" + string.Join(",", SimConfig) + "}" : text;
     }
 }

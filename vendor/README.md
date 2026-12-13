@@ -4,8 +4,16 @@ Copies, not submodules, so that building this repository never writes into the s
 
 ## vendor/pulsar/ (MIT, see vendor/pulsar/LICENSE)
 
-From Pulsar4X (https://github.com/Pulsar4xDevs/Pulsar4x), branch `DamageBranch`, commit
-`ad8b726b03920a68d0a8031658598bd8aedd46d1`. The files are unchanged.
+From Pulsar4X (https://github.com/Pulsar4xDevs/Pulsar4x), branch `DamageBranch`. The files are unchanged copies:
+
+- `Pulsar4X.Damage.Abstractions/` (all files) and `Tests-Damage/DamageEngineConformanceTestsBase.cs`: commit
+  `109e5e3f3f7d5c9b19117445d4ed35b702ee3501` (Hit Replay in the workbench's Game view; synced in the plugin's Pass 3,
+  13 Dec 2026). Since `ad8b726b0` that adds `ReplayKeyframe`'s init-only `CellPhase`, `CellGas`, `CellColour` and the
+  `ReplayCellPhase` enum (`Batch.cs`, binary compatible with the seven-argument constructor), a doc comment on
+  `DamageEngineContext.ThreadCount` (0 = Auto, `Engine.cs`), and two armour-plate prior-health conformance tests.
+- `GameEngine-Damage/`: commit `ad8b726b03920a68d0a8031658598bd8aedd46d1`. `109e5e3f3` changes only
+  `DamageEngineRegistry.cs` (a `DefaultEngineId` that needs Pulsar's `SimpleDamageEngine` and the shared loader), which
+  the tests here do not use, so the loader files were not re-copied.
 
 | Here | In Pulsar4X | Used by |
 |---|---|---|

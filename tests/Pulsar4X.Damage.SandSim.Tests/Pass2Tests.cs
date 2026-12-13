@@ -396,7 +396,7 @@ public class Pass2Tests
 
         const long maxBytes = 40_000;
         var small = Run(TestScenes.Engine(), TestScenes.Conformance(), null, Replay(ReplayDetail.Full, maxBytes: maxBytes), hit).Replay!;
-        long kfBytes = small.Keyframes.Sum(k => (long)k.CellMaterial.Length * 5);
+        long kfBytes = small.Keyframes.Sum(k => (long)k.CellMaterial.Length * ReplayRecorder.KeyframeCellBytes);
         Assert.That(kfBytes, Is.LessThanOrEqualTo(maxBytes));
         Assert.That(small.Keyframes, Is.Not.Empty, "downsampled to fit");
         Assert.That(small.Keyframes[0].Columns, Is.LessThan(full.Keyframes[0].Columns));

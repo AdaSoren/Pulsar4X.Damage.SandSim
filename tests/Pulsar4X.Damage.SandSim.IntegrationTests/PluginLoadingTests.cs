@@ -75,12 +75,12 @@ public class PluginLoadingTests
 
         var info = Factory.Info;
         Assert.That(info.Id, Is.EqualTo("sandsim"));
-        Assert.That(info.Version, Does.StartWith("0.2.0"));
+        Assert.That(info.Version, Does.StartWith("0.3.0"));
         Assert.That(info.DisplayName, Is.Not.Empty);
         Assert.That(info.Cost, Is.EqualTo(DamageCost.Slow));
         Assert.That(info.Has(DamageCaps.Kinetic | DamageCaps.PriorHealth | DamageCaps.Deferred), Is.True, info.Caps.ToString());
-        Assert.That(info.Has(DamageCaps.Beam), Is.False);
-        Assert.That(info.Has(DamageCaps.Blast), Is.False);
+        Assert.That(info.Has(DamageCaps.Beam | DamageCaps.Replay | DamageCaps.Deterministic), Is.True, info.Caps.ToString());
+        Assert.That(info.Has(DamageCaps.Blast), Is.False, "blasts fall back to Pulsar's simple engine");
         // nothing it skipped is about this plugin's own DLL
         Assert.That(_report.Messages.Where(m => m.Contains("Pulsar4X.Damage.SandSim.dll")), Is.Empty);
     }
@@ -189,6 +189,36 @@ public class PluginLoadingTests
         var none = engine.Resolve(again, new DamageBatch("ship-1", 43, Array.Empty<DamageEvent>(), new DateTime(2050, 1, 1)), DamageBudget.Unlimited);
         Assert.That(none.Status, Is.EqualTo(DamageStatus.Completed), none.Message);
         Assert.That(none.Components, Is.Empty);
+    }
+
+    [Test]
+    public void BeamAndKinetic_EndToEnd_WithAGameViewReplay()
+    {
+        var engine = CreateThroughRegistry();
+        var ship = TestShip.Scene();
+        using var scene = engine.PrepareScene(ship, null);
+        var beam = new BeamHit(new ImpactGeometry("plan", new Vec3d(-0.5, 100, 0), new Vec3d(0, -1, 0)), 5e9, 1, 1064, 0.05);
+        var slug = new KineticHit(new ImpactGeometry("plan", new Vec3d(100, 0.1, 0), new Vec3d(-1, 0, 0)), 10, new Vec3d(-20000, 0, 0));
+        var batch = new DamageBatch("ship-1", 42, new DamageEvent[] { beam, slug }, new DateTime(2050, 1, 1));
+        var budget = new DamageBudget(Replay: new ReplayBudget(ReplayDetail.Full));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var result = engine.ResolveAsync(scene, batch, budget, cts.Token).GetAwaiter().GetResult();
+
+        TestContext.Progress.WriteLine(result.Message);
+        Assert.That(result.Status, Is.EqualTo(DamageStatus.Completed), result.Message);
+        Assert.That(result.Message, Does.Contain("2/2 hit(s) simulated"));
+        Assert.That(result.Components.Select(c => c.SlotId), Has.Some.EqualTo("plate.port").And.Some.EqualTo("plate.fore"), result.Message);
+        var replay = result.Replay!;
+        Assert.That(replay.Tracks.Select(t => t.Kind), Is.EqualTo(new[] { "beam", "projectile" }));
+        Assert.That(replay.Keyframes, Is.Not.Empty);
+        foreach (var k in replay.Keyframes)
+        {
+            int n = k.Columns * k.Rows;
+            Assert.That(k.CellPhase, Has.Length.EqualTo(n), "the host's ReplayKeyframe carries the engine's phase layer");
+            Assert.That(k.CellGas, Has.Length.EqualTo(n));
+            Assert.That(k.CellColour, Has.Length.EqualTo(n));
+        }
+        Assert.That(replay.Keyframes[0].CellPhase!.Count(p => p == (byte)ReplayCellPhase.Solid), Is.GreaterThan(0));
     }
 
     [Test]

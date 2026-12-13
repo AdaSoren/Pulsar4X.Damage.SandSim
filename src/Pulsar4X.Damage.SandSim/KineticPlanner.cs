@@ -36,13 +36,7 @@ public static class KineticPlanner
 
         var box = plan.ContentBoundsM;
         var entry = new Vec2d(hit.Impact.EntryM.X, hit.Impact.EntryM.Y);
-        var dir = InPlane(hit.Impact.Direction) ?? InPlane(hit.RelativeVelocityMs);
-        if (dir == null)
-        {
-            var toCentre = box.Center - entry;
-            dir = toCentre.Length > 1e-9 ? toCentre * (1 / toCentre.Length) : new Vec2d(-1, 0);
-        }
-        var d = dir.Value;
+        var d = PathDirection(hit.Impact.Direction, hit.RelativeVelocityMs, entry, box);
 
         // Where the path enters and leaves the ship's box, from the entry point on.
         if (!RayBox(entry, d, box, out double tIn, out double tOut) || tOut < 0)
@@ -89,6 +83,19 @@ public static class KineticPlanner
             TargetYM = target.Y,
         };
         return new KineticPlan(spec, pathM / speed);
+    }
+
+    /// <summary>
+    /// The in-plane path direction of a hit: <paramref name="direction"/>'s in-plane part, else <paramref name="fallback"/>'s, else
+    /// from <paramref name="entry"/> towards the centre of <paramref name="box"/> (a hit straight along Z), else −X.
+    /// </summary>
+    internal static Vec2d PathDirection(Vec3d direction, Vec3d? fallback, Vec2d entry, Rect2d box)
+    {
+        var dir = InPlane(direction) ?? (fallback is { } f ? InPlane(f) : null);
+        if (dir != null)
+            return dir.Value;
+        var toCentre = box.Center - entry;
+        return toCentre.Length > 1e-9 ? toCentre * (1 / toCentre.Length) : new Vec2d(-1, 0);
     }
 
     static Vec2d? InPlane(Vec3d v)

@@ -25,7 +25,8 @@ public class EngineTests
         Assert.That(info.Version, Is.EqualTo(SandSimDamageEngine.EngineVersion));
         Assert.That(info.Cost, Is.EqualTo(DamageCost.Slow));
         Assert.That(info.Has(DamageCaps.Kinetic | DamageCaps.Deferred | DamageCaps.PriorHealth | DamageCaps.Deterministic), Is.True);
-        Assert.That(info.Has(DamageCaps.Beam) || info.Has(DamageCaps.Blast), Is.False, "Pass 1 resolves kinetic hits only");
+        Assert.That(info.Has(DamageCaps.Beam), Is.True, "Pass 3 resolves beam hits too");
+        Assert.That(info.Has(DamageCaps.Blast), Is.False, "blasts stay with Pulsar's simple engine");
         Assert.That(info.Has(DamageCaps.StateBlob), Is.False);
     }
 
@@ -217,11 +218,19 @@ public class EngineTests
     [Test]
     public void UnsupportedHitKinds_AreSkippedAndNoted()
     {
-        var beam = new BeamHit(TestScenes.FromPort, 5e8, 1, 700, 0.05);
-        var result = Run(TestScenes.Engine(), TestScenes.Conformance(), null, null, beam);
+        var odd = new OddHit(TestScenes.FromPort);
+        var result = Run(TestScenes.Engine(), TestScenes.Conformance(), null, null, odd);
         Assert.That(result.Status, Is.EqualTo(DamageStatus.Completed));
         Assert.That(result.Components, Is.Empty);
-        Assert.That(result.Message, Does.Contain("BeamHit is not supported"));
+        Assert.That(result.Message, Does.Contain("OddHit is not supported"));
+        Assert.That(SandSimDamageEngine.EngineInfo.Has(odd.RequiredCap), Is.False, "Pulsar would send it to the simple engine");
+    }
+
+    /// <summary>A hit kind the engine does not declare (it needs breaches), as a future contract might add.</summary>
+    sealed record OddHit(ImpactGeometry Impact) : DamageEvent(Impact)
+    {
+        public override double IncomingEnergyJ => 1e6;
+        public override DamageCaps RequiredCap => DamageCaps.Breaches;
     }
 
     [Test]

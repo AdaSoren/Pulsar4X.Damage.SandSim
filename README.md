@@ -3,8 +3,13 @@
 A damage engine for [Pulsar4X](https://github.com/Pulsar4xDevs/Pulsar4x) that runs each hit through **SandSim**, a 2D
 material simulation (cells, bonds, fracture, melting, vapour). Engine id: **`sandsim`**.
 
+Version **0.3.0** (`EngineVersion` `0.3.0+sandsim.1c85ab4`). Caps: `Kinetic | Beam | PriorHealth | Deferred | Deterministic |
+Replay` (not `Blast`, see *Beams and blasts*).
+
 Pass 1: kinetic hits only, on the ship's plan slice. Pass 2: finer default cells, slot health judged only by blocks on the
-grid and without contents, armour plates reported, and replays (`DamageCaps.Replay`).
+grid and without contents, armour plates reported, and replays (`DamageCaps.Replay`). Pass 3: beam hits
+(`DamageCaps.Beam`) as SandSim laser pulses, mixed freely with kinetic hits; replay keyframes carry the phase, gas and
+colour layers of SandSim's workbench "Game" view with "Material alpha" gas, at full resolution on destroyer-size grids.
 
 ## Build
 
@@ -93,7 +98,8 @@ unparsable keys are ignored and logged.
 | `sand.maxCells` | 250000 | The grid is coarsened until it has at most this many cells. |
 | `sand.marginM` | 0 (= max(4 cells, 1 m)) | Empty space round the ship. |
 | `sand.maxEventSimS` | 0.02 | Most simulated time spent on one hit, seconds. |
-| `sand.settleS` | 0.004 | Simulated time after the projectile has crossed the ship, seconds. |
+| `sand.maxBeamPulseS` | 0.01 | Longest simulated beam pulse, seconds. A longer `BeamHit.DurationS` (Pulsar's beam weapons fire 1 s pulses) is compressed to this with its energy kept; never longer than `sand.maxEventSimS`. |
+| `sand.settleS` | 0.004 | Simulated time after the projectile has crossed the ship (or the beam pulse has ended), seconds. |
 | `sand.stepS` | 0.00025 | Outer step; budget and cancellation are checked between steps. |
 | `sand.maxWallS` | 20 | The engine's own wall-time cap per resolve (0 = none). Below Pulsar's 30 s watchdog. |
 | `sand.destroyedBelow` | 0.01 | A slot whose health falls below this is reported destroyed (0). |
@@ -114,8 +120,11 @@ unparsable keys are ignored and logged.
    (or removes a slot at health 0). Blocks are welded/bolted into one structure; loose blocks are free bodies.
 2. **Materials**: `MaterialKeys.Parse`; resources and armour by name (stainless-steel → steel, LOX → lox, …), composites
    by their dominant part (`MaterialKeyInfo.Dominant`), components and unknown names by nearest density.
-3. **Resolve** fires each `KineticHit` as a projectile along the hit's in-plane direction from just outside the ship,
-   steps the simulation until it has crossed and settled, and reports each slot's health (see *Slot health*).
+3. **Resolve** takes the batch's hits in order: each `KineticHit` is a projectile fired along the hit's in-plane
+   direction from just outside the ship, each `BeamHit` a laser pulse along it (see *Beams and blasts*). It steps the
+   simulation until the hit has crossed (or the pulse ended) and settled, then reports each slot's health (see *Slot
+   health*). A hit kind the engine does not declare (`BlastHit`) is skipped with a note; Pulsar never sends one, it
+   resolves those with its simple engine.
 4. **ResolveAsync** runs on a pool thread (the engine advertises `Deferred` and `Slow`). The wall-time budget gives
    `Partial`; cancellation gives `Cancelled`; any error gives `Failed` (Pulsar then falls back to the simple engine).
 
@@ -165,6 +174,38 @@ Pulsar's prior state (`DamageService.PriorState`) names only component slots. Pu
 game that is never. Set `sand.reportArmor=true` to report armour in game. Plates then start at health 1 in every batch,
 because Pulsar does not keep their health.
 
+### Beams and blasts
+
+A **`BeamHit`** becomes a SandSim `LaserSpec`, the event the workbench's launcher fires for a beam (`BeamPlanner`):
+
+| BeamHit | LaserSpec |
+|---|---|
+| `Impact.EntryM`, `Impact.Direction` (in-plane part; a beam along Z goes toward the ship's centre) | `OriginXM/YM` 3 cells before the ship's box on that line, `DirectionDeg`; a line that misses the box is a miss |
+| `BeamRadiusM` | `BeamWidthM` = 2 r (at least one cell) |
+| `EnergyJ` | slab energy `E × min(1, SlabDepthM / 2r)`: the share of the beam's column that passes through SandSim's slab, the same rule as a kinetic hit's mass (`m × slab / 2r`), so the energy per unit area on the hull is kept |
+| `DurationS` | `PulseDurationS` = min(duration, `sand.maxBeamPulseS`); `PowerW` = slab energy ÷ pulse |
+| `WavelengthNm` | `WavelengthNm` (a hint; SandSim's absorptivity comes from the surface material, `AbsorptivityHint` is left unset) |
+
+SandSim heats the first surface each ray of the beam meets (a resolved skin), melts and vaporises it and blows the vapour
+back along the beam. The hit is stepped for the pulse plus `sand.settleS`, capped at `sand.maxEventSimS`, inside the same
+wall-time budget as kinetic hits. On the Xerxes a 50 MJ, 5 cm beam broadside takes its armour plate to 0.95 in about 1.6 s
+(one thread).
+
+**`BlastHit` is not declared**, so Pulsar keeps sending blasts to its simple engine (in a mixed batch, `DamageService`
+splits the batch and only the blasts go to simple). SandSim does have a blast event (`BlastSpec`: an energy and
+detonation-gas deposit that its gas solver turns into a pressure wave, plus a plastic-hinge panel check that breaks
+anchored walls), and it can be launched from managed code. In this engine's scenes it does no damage:
+
+- A burst outside the hull lands in SandSim's zero-G exterior: open cells more than `GasSinkDistanceM` (5 cm) from matter
+  are a sink, so the products are swept off the grid within a few steps and the wave never reaches the hull. Raising
+  `sand.GasSinkDistanceM` to 1 m kept the gas but it still did not spread to the hull or load it.
+- Even a burst inside the conformance ship's hull (1e8 J, 0.1 GPa sustained over ~1300 cells) loaded no panel
+  (`LastPanelRatio` 0, no failures) and changed no health.
+
+Making blasts work needs changes inside SandSim (its exterior sink and panel check), not just a mapping here. The mapping
+that was tried (burst on the hit's line at the standoff, clamped into the margin; slab energy `Y × D × r / 2 s²` to keep the
+hull's flux) is described in the Pass 3 notes.
+
 ### Replay
 
 The engine advertises `DamageCaps.Replay`. When `DamageBudget.Replay` asks for one (`Detail` not `None`),
@@ -176,22 +217,43 @@ start of the resolve.
 | Detail | Moments | Tracks | Keyframes | Frames |
 |---|---|---|---|---|
 | `Moments` | each impact, each slot destroyed | – | – | – |
-| `Keyframes` | yes | one `projectile` track per hit (`hit<k>`) | at most 8 | – |
-| `Full` | yes | yes | as many as the bytes allow | a frame at 0 (no change), one per SandSim frame (the slots changed since the last frame, the projectile's step as a ray), and a last frame with the reported health |
+| `Keyframes` | yes | one track per hit (`hit<k>`): `projectile` (its flight) or `beam` (origin to the far side of the ship, over the pulse) | at most 8 | – |
+| `Full` | yes | yes | as many as the bytes allow | a frame at 0 (no change), one per SandSim frame (the slots changed since the last frame, the projectile's step or the beam's line as a ray), and a last frame with the reported health |
 
-- **Keyframes** are the slice's grid. Each cell holds an index into `ShipScene.Materials` (by the cell's block, else by
-  SandSim material; 255 = empty) and an integrity of 1 − SandSim's damage. Row 0 is the bottom (`BoundsM.Y`) row.
-  Grids over 16 384 cells are downsampled by taking the most common material and the mean integrity of each block of
-  cells (about 2 × 2 on a destroyer at 0.15 m).
-- **Budgets**: `MaxFrames` defaults to 240 and `MaxBytes` to 2 MiB (Pulsar's replay store keeps 50 hits). Frames and
-  keyframes are thinned evenly over the whole resolve. The first and last are always kept, and so is the frame at or
-  just after each impact, even past `MaxFrames`. Keyframes take up to ¾ of the bytes (`Full`) and are downsampled further
-  until at least two fit. Frames are in time order and never show damage before it happens.
-- Cost: under 0.1 s and about 1.5 MB per hit on the Xerxes and Tynan.
+- **Keyframes** are the slice's grid, row 0 the bottom (`BoundsM.Y`) row. Per cell:
+  - `CellMaterial`: an index into `ShipScene.Materials` (by the cell's block, else by SandSim material), 255 when the
+    cell holds no scene material (empty, gas, or debris of a SandSim material no block uses);
+  - `CellIntegrity`: 1 − SandSim's damage;
+  - and the layers Pulsar4X's Hit Replay (DamageBranch `109e5e3f3`) draws in its Game view, filled the way the SandSim
+    workbench's `CompositeViews.Game` decides them: `CellPhase` (`ReplayCellPhase`: an empty cell is `Gas` above 1 Pa or
+    1e-4 kg/m³, else `Vacuum`; air and dust are `Gas`; any other material is `Solid` below its melting point, `Liquid`
+    below its boiling point, `Gas` above, by the cell's temperature); `CellGas` (0..1: the pressure on the workbench's
+    1 Pa–10 MPa log range, or where there is no pressure the density on its 0.01–20 000 kg/m³ range); `CellColour`
+    (SandSim's colour for the cell's material as 0xRRGGBB, for every non-vacuum cell; 0 for vacuum). So detonation and
+    vapour gas, molten metal, LOX and other liquids, and debris of materials no block uses all show in their own colour
+    instead of as empty.
+  - Grids over **131 072** cells are downsampled. Each output cell covers f × f grid cells: if any is solid or liquid,
+    it takes the most common scene material and condensed SandSim material and phase among those (so a one-cell wall
+    stays visible) and their mean integrity; else, if any holds gas, the most common gas species; the gas amount is the
+    mean over all f × f cells.
+- **Budgets**: `MaxFrames` defaults to 240 and `MaxBytes` to **8 MiB** (Pulsar's replay store keeps 50 hits, so at most
+  ~400 MB). A keyframe cell costs 14 bytes (material 1, integrity 4, phase 1, gas 4, colour 4). Frames and keyframes are
+  thinned evenly over the whole resolve. The first and last are always kept, and so is the frame at or just after each
+  impact, even past `MaxFrames`; impact keyframes are kept only while they fit the byte cap. Keyframes take up to ¾ of
+  the bytes (`Full`) and are downsampled further until at least two fit. A caller's `MaxBytes` is honoured the same way.
+  Frames are in time order and never show damage before it happens.
+- Measured (one thread, `Full`): the Xerxes' 358 × 128 grid stays at full resolution (factor 1), 9 keyframes, about
+  5.5 MiB per resolve; the Tynan (OPAS Medina) 604 × 139, factor 1, 5 keyframes, about 5.6 MiB. Recording costs well under
+  0.1 s.
 
-## Pass 1 limitations (and what Pass 2 changed)
+## Limitations (Pass 1, and what Passes 2 and 3 changed)
 
-- **Kinetic only.** `BeamHit` and `BlastHit` are skipped with a note (the caps do not advertise them).
+- ~~**Kinetic only.**~~ **Pass 3:** beam hits too. **Blasts are not simulated**: `DamageCaps.Blast` is not declared, so
+  Pulsar resolves `BlastHit`s with its simple engine (see *Beams and blasts*).
+- **Beam pulses are compressed** to at most `sand.maxBeamPulseS` (10 ms; Pulsar's beam weapons fire 1 s pulses). The
+  energy is kept, but less heat conducts away during the pulse than in a full second.
+- **Replay colours are SandSim's**: the Game view shows SandSim's material colours (steel grey, LOX blue, ...), not the
+  scene materials' kinds; the viewer's "Material kinds" view still uses `CellMaterial`.
 - **2D.** One slice (the first; other slices and `Scene3D` are ignored), 2D physics with depth = the slice's `DepthM`. The projectile is a slab of the slice's depth;
   its mass is scaled to that slab, so a hit's effect depends on depth and cell size. A hit along Z (top-down) is
   redirected in-plane toward the ship's centre.
@@ -217,8 +279,9 @@ start of the resolve.
 ## Tests
 
 - `tests/Pulsar4X.Damage.SandSim.Tests`: unit tests (mapping, options, scene building, prior health, kinetic damage,
-  determinism, budget and cancellation; Pass 2: cell size, on-grid and contents rules, armour, replay) plus Pulsar's
-  own engine conformance suite.
+  determinism, budget and cancellation; Pass 2: cell size, on-grid and contents rules, armour, replay; Pass 3: beam
+  mapping and damage, caps, undeclared hit kinds, mixed batches, keyframe phase/gas/colour layers, resolution and byte
+  caps) plus Pulsar's own engine conformance suite (DamageBranch `109e5e3f3`).
 - `tests/Pulsar4X.Damage.SandSim.IntegrationTests`: loads the **built** plugin from its output folder with Pulsar's
   `DamageEnginePluginLoader` and `DamagePluginLoadContext` (vendored copies, unchanged) and runs a hit end to end.
   It is a separate project so the plugin and SandSim are never in that process's default load context.

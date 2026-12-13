@@ -22,16 +22,20 @@ namespace Pulsar4X.Damage.SandSim;
 /// structure, times the prior health). Armour plates are reported under their own slot ids.</para>
 /// <para>Pass 2: a replay (<see cref="DamageCaps.Replay"/>) when the budget asks for one, built by <see cref="ReplayRecorder"/>
 /// from the frames SandSim records anyway.</para>
+/// <para>Pass 3: beam hits (a SandSim laser pulse, <see cref="BeamPlanner"/>), in any mix with kinetic hits; keyframes carry the
+/// phase, gas and colour layers of the workbench's Game view. Blast hits are not declared (<see cref="DamageCaps.Blast"/>), so Pulsar
+/// resolves them with its simple engine: SandSim's blast deposits detonation gas that its zero-G exterior sink sweeps away outside
+/// the hull, and its panel check did not load the plan's walls even for a burst inside the hull (see the README).</para>
 /// </summary>
 public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurable
 {
     public const string EngineId = "sandsim";
 
     /// <summary>The adapter version and the SandSim commit it was built against (claude-v2-c).</summary>
-    public const string EngineVersion = "0.2.0+sandsim.1c85ab4";
+    public const string EngineVersion = "0.3.0+sandsim.1c85ab4";
 
-    /// <summary>What the engine does. Kinetic hits; starts from Pulsar's health; resolves off the calling thread; records replays.</summary>
-    public const DamageCaps EngineCaps = DamageCaps.Kinetic | DamageCaps.PriorHealth | DamageCaps.Deferred | DamageCaps.Deterministic
+    /// <summary>What the engine does. Kinetic and beam hits (not blasts); starts from Pulsar's health; resolves off the calling thread; records replays.</summary>
+    public const DamageCaps EngineCaps = DamageCaps.Kinetic | DamageCaps.Beam | DamageCaps.PriorHealth | DamageCaps.Deferred | DamageCaps.Deterministic
                                          | DamageCaps.Replay;
 
     public static DamageEngineInfo EngineInfo { get; } = new(EngineId, EngineVersion, "SandSim (2D material simulation)", EngineCaps, DamageCost.Slow);
@@ -172,26 +176,52 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
             if (ct.IsCancellationRequested)
                 return Cancelled();
             var e = events[k];
-            if (e is not KineticHit hit)
+            EventSpec? spec;
+            string? miss;
+            double window;
+            ReplayRay? ray = null;
+            double rayUntilS = 0;
+            switch (e)
             {
-                notes.Add($"hit {k}: {e?.GetType().Name ?? "null"} is not supported, skipped");
-                continue;
+                case KineticHit hit:
+                {
+                    MaterialProfile? projectile = hit.ProjectileMaterialKey != null && plan.Profiles.TryGetValue(hit.ProjectileMaterialKey, out var p) ? p : null;
+                    var kp = KineticPlanner.Plan(hit, plan, data.Materials, Options.ProjectileMaterial, projectile, data.Config.SlabDepthM, k);
+                    (spec, miss) = (kp.Spec, kp.Miss);
+                    window = kp.CrossingS * 1.5 + Options.SettleS;
+                    break;
+                }
+                case BeamHit beam:
+                {
+                    var bp = BeamPlanner.Plan(beam, plan, data.Config.SlabDepthM, Math.Min(Options.MaxBeamPulseS, Options.MaxEventSimS), k);
+                    (spec, miss) = (bp.Spec, bp.Miss);
+                    window = bp.PulseS + Options.SettleS;
+                    if (bp.Spec is { } l)
+                    {
+                        var to = ReplayRecorder.BeamEnd(l, plan);
+                        ray = new ReplayRay(new Vec3d(l.OriginXM, l.OriginYM, 0), new Vec3d(to.X, to.Y, 0), bp.SlabEnergyJ);
+                        rayUntilS = bp.PulseS;
+                    }
+                    break;
+                }
+                default:
+                    // BlastHit and anything newer: not declared in EngineCaps, so Pulsar does not send them here.
+                    notes.Add($"hit {k}: {e?.GetType().Name ?? "null"} is not supported, skipped");
+                    continue;
             }
-            MaterialProfile? projectile = hit.ProjectileMaterialKey != null && plan.Profiles.TryGetValue(hit.ProjectileMaterialKey, out var p) ? p : null;
-            var kp = KineticPlanner.Plan(hit, plan, data.Materials, Options.ProjectileMaterial, projectile, data.Config.SlabDepthM, k);
-            if (kp.Spec == null)
+            if (spec == null)
             {
-                notes.Add($"hit {k}: {kp.Miss}");
+                notes.Add($"hit {k}: {miss}");
                 continue;
             }
             double t0 = harness.SimTime;
-            if (!harness.TryLaunchEvent(kp.Spec, out int eventId, out string? error))
+            if (!harness.TryLaunchEvent(spec, out int eventId, out string? error))
             {
                 notes.Add($"hit {k}: SandSim refused it: {error}");
                 continue;
             }
             launched++;
-            double window = Math.Min(Options.MaxEventSimS, kp.CrossingS * 1.5 + Options.SettleS);
+            window = Math.Min(Options.MaxEventSimS, window);
             while (true)
             {
                 if (ct.IsCancellationRequested)
@@ -211,7 +241,7 @@ public sealed class SandSimDamageEngine : IDamageEngine, IDamageEngineConfigurab
                 if (elapsed >= window - 1e-12 && !AnyActive(harness))
                     break;
             }
-            replay?.AfterHit(k, eventId, t0, kp.Spec);
+            replay?.AfterHit(k, eventId, t0, spec, ray, rayUntilS);
         }
         if (ct.IsCancellationRequested)
             return Cancelled();

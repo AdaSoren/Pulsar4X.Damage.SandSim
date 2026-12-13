@@ -17,11 +17,17 @@ namespace Pulsar4X.Damage.SandSim;
 /// <list type="bullet">
 /// <item>Frames (<see cref="ReplayDetail.Full"/>): a frame at 0 with nothing changed, one per SandSim frame (thinned evenly to the
 /// budget; the frame at or just after each impact is always kept) carrying the slots whose health changed and the projectile's
-/// step as a ray, and a last frame at the end of the resolve carrying the health the result reports.</item>
-/// <item>Keyframes (<see cref="ReplayDetail.Keyframes"/> and up): the slice's cell grid (materials as indices into
-/// <see cref="ShipScene.Materials"/>, 255 empty; integrity 1 − SandSim's damage), downsampled when the grid is large. Sparse
-/// (at most 8) for Keyframes, as many as the budget holds for Full.</item>
-/// <item>Tracks (Keyframes and up): each projectile's path, "hit&lt;k&gt;", kind "projectile".</item>
+/// step as a ray (a beam's line while its pulse is on), and a last frame at the end of the resolve carrying the health the result reports.</item>
+/// <item>Keyframes (<see cref="ReplayDetail.Keyframes"/> and up): the slice's cell grid, downsampled when the grid is large. Sparse
+/// (at most 8) for Keyframes, as many as the budget holds for Full. Per cell: the scene material (an index into
+/// <see cref="ShipScene.Materials"/>, 255 when the cell holds no scene material: empty, gas, or debris of a SandSim material no
+/// block uses), integrity (1 − SandSim's damage), and the layers of the SandSim workbench's Game view with Material alpha gas:
+/// <see cref="ReplayKeyframe.CellPhase"/> (vacuum, solid, liquid or gas, from the cell's SandSim material and temperature as the
+/// workbench decides it), <see cref="ReplayKeyframe.CellGas"/> (the amount of gas, 0..1: normalised pressure, or density where
+/// there is no pressure, on the workbench's fixed ranges) and <see cref="ReplayKeyframe.CellColour"/> (the SandSim material's
+/// colour, 0xRRGGBB, for every non-empty cell, so gas species, molten metal, vapour and debris show in their own colour).</item>
+/// <item>Tracks (Keyframes and up): each hit's path, "hit&lt;k&gt;": a projectile's flight (kind "projectile"), a beam's line from
+/// its origin across the ship over the pulse (kind "beam").</item>
 /// <item>Moments (every detail): each impact, and each slot destroyed (time it first reads destroyed).</item>
 /// </list>
 /// Times are seconds from the start of the resolve.
@@ -29,10 +35,18 @@ namespace Pulsar4X.Damage.SandSim;
 internal sealed class ReplayRecorder
 {
     public const int DefaultMaxFrames = 240;
-    /// <summary>Default size cap of one replay. Pulsar's replay store keeps the last 50 hits, so this bounds it near 100 MB.</summary>
-    public const long DefaultMaxBytes = 2L << 20;
-    /// <summary>Keyframes larger than this many cells are downsampled (a 0.15 m grid of a 50 m destroyer: 2 × 2 cells each).</summary>
-    public const int MaxKeyframeCells = 1 << 14;
+    /// <summary>
+    /// Default size cap of one replay, 8 MiB: about nine full-resolution keyframes of a 0.15 m grid of a 50 m ship (Xerxes, 358 × 128
+    /// cells at 14 bytes a cell). Pulsar's replay store keeps the last 50 hits, so this bounds it near 400 MB at worst.
+    /// </summary>
+    public const long DefaultMaxBytes = 8L << 20;
+    /// <summary>
+    /// Keyframes larger than this many cells are downsampled: 131,072 keeps the 0.15 m grids of ships up to ~90 m (Xerxes 45,824
+    /// cells, Tynan 83,956) at full resolution; SandSim's largest default grid (250,000 cells) goes 2 × 2.
+    /// </summary>
+    public const int MaxKeyframeCells = 1 << 17;
+    /// <summary>Bytes per keyframe cell: material 1, integrity 4, phase 1, gas 4, colour 4.</summary>
+    public const int KeyframeCellBytes = 14;
     /// <summary>Keyframes kept at <see cref="ReplayDetail.Keyframes"/> detail.</summary>
     public const int SparseKeyframes = 8;
     public const byte EmptyCell = 255;
@@ -56,6 +70,9 @@ internal sealed class ReplayRecorder
     readonly Dictionary<int, byte> _materialOfSand = new();
     readonly int _keyframeCap, _keyframesPerHit;
     readonly int _factor;
+    readonly ReplayCellPhase[] _basePhase;
+    readonly (float Melt, float Boil)[] _thermal;
+    readonly uint[] _colour;
 
     readonly List<Sample> _samples = new();
     readonly List<(ReplayKeyframe Keyframe, bool Must)> _keyframes = new();
@@ -63,7 +80,7 @@ internal sealed class ReplayRecorder
     readonly List<ReplayMoment> _moments = new();
     float[] _last;
 
-    sealed record Sample(double TimeS, float[] Health, int Hit, Vec2d? Projectile, double EnergyJ)
+    sealed record Sample(double TimeS, float[] Health, int Hit, Vec2d? Projectile, double EnergyJ, ReplayRay? Ray = null)
     {
         public bool Impact { get; set; }
     }
@@ -83,6 +100,23 @@ internal sealed class ReplayRecorder
         _start = _slots.Select(s => scene.SlotHealth.GetValueOrDefault(s, 1f)).ToArray();
         _last = (float[])_start.Clone();
         _componentStart = new Dictionary<int, double>(scene.ComponentHealth);
+
+        // SandSim materials as the workbench's Game view sees them: vacuum; gas mixtures and dust always gas; the rest by temperature
+        // against their melting and boiling points; and their colours.
+        int nMat = sandMaterials.Count;
+        _basePhase = new ReplayCellPhase[nMat];
+        _thermal = new (float, float)[nMat];
+        _colour = new uint[nMat];
+        for (int id = 0; id < nMat; id++)
+        {
+            var md = sandMaterials[id];
+            _basePhase[id] = id == 0 || md.IsVacuum ? ReplayCellPhase.Vacuum
+                : md.GasMixture != null || md.Particulate ? ReplayCellPhase.Gas
+                : ReplayCellPhase.Solid;
+            _thermal[id] = (md.MeltK, md.BoilK);
+            uint rgb = md.ColorRgba >> 8;
+            _colour[id] = rgb == 0 ? 0x010101u : rgb; // 0 means "no colour" to the viewer
+        }
 
         // Cell material → index into the scene's materials: by the cell's component (its block's key), else by SandSim material.
         var indexOfKey = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -110,7 +144,7 @@ internal sealed class ReplayRecorder
             for (; f <= 64; f++)
             {
                 long cells = (long)((grid.Width + f - 1) / f) * ((grid.Height + f - 1) / f);
-                long fit = share / (cells * 5 + KeyframeBytes);
+                long fit = share / (cells * KeyframeCellBytes + KeyframeBytes);
                 if (fit >= Math.Min(2, wanted)) { _keyframeCap = (int)Math.Min(wanted, fit); break; }
             }
             _factor = f;
@@ -125,7 +159,8 @@ internal sealed class ReplayRecorder
             : null;
 
     /// <summary>Reads what SandSim recorded of hit <paramref name="hit"/> (event <paramref name="eventId"/>, launched at <paramref name="startS"/>).</summary>
-    public void AfterHit(int hit, int eventId, double startS, ProjectileSpec spec)
+    /// <paramref name="ray"/> is drawn in every frame of the hit up to <paramref name="rayUntilS"/> after its launch (a beam's line).
+    public void AfterHit(int hit, int eventId, double startS, EventSpec spec, ReplayRay? ray = null, double rayUntilS = 0)
     {
         var sim = _harness.Sim;
         double now = _harness.SimTime;
@@ -148,7 +183,13 @@ internal sealed class ReplayRecorder
             ? launched.Frames[launched.ContactFrame].Time : null;
         var health = new Dictionary<int, double>(_componentStart);
         var times = new List<double> { startS - _simStart };
-        var points = new List<Vec3d> { new(spec.StartXM, spec.StartYM, 0) };
+        var points = new List<Vec3d> { StartOf(spec) };
+        string trackKind = spec is LaserSpec ? "beam" : "projectile";
+        if (spec is LaserSpec && ray != null)
+        {
+            times.Add(startS - _simStart + rayUntilS);
+            points.Add(ray.EndM);
+        }
         int first = _samples.Count;
         foreach (var f in frames)
         {
@@ -168,7 +209,8 @@ internal sealed class ReplayRecorder
                     break;
                 }
             double t = Math.Min(f.Time, now) - _simStart;
-            _samples.Add(new Sample(t, SlotHealth(health), hit, at, energy));
+            var beam = ray != null && f.Time <= startS + rayUntilS + 1e-12 ? ray : null;
+            _samples.Add(new Sample(t, SlotHealth(health), hit, at, energy, beam));
             if (at is { } p && t > times[^1])
             {
                 times.Add(t);
@@ -194,7 +236,7 @@ internal sealed class ReplayRecorder
         if (_detail >= ReplayDetail.Keyframes)
         {
             var (tt, pp) = Thin(times, points, _maxFrames);
-            _tracks.Add(new ReplayTrack("hit" + hit, "projectile", tt, pp));
+            _tracks.Add(new ReplayTrack("hit" + hit, trackKind, tt, pp));
         }
 
         if (_keyframesPerHit > 0)
@@ -254,11 +296,14 @@ internal sealed class ReplayRecorder
         if (_keyframes.Count > 0 && _keyframeCap > 0)
         {
             var ordered = _keyframes.Select((k, i) => (k.Keyframe, k.Must, i)).OrderBy(k => k.Keyframe.TimeS).ThenBy(k => k.i).ToList();
-            var must = new HashSet<int> { 0, ordered.Count - 1 };
-            for (int i = 0; i < ordered.Count; i++) if (ordered[i].Must) must.Add(i);
+            // The cap comes from the byte budget, so must-haves never exceed it: the last (and the first when the cap allows two),
+            // then the impacts in time order while room is left.
+            var must = new HashSet<int> { ordered.Count - 1 };
+            if (_keyframeCap >= 2) must.Add(0);
+            for (int i = 0; i < ordered.Count && must.Count < _keyframeCap; i++) if (ordered[i].Must) must.Add(i);
             foreach (int i in ThinIndices(ordered.Count, _keyframeCap, must))
                 keyframes.Add(ordered[i].Keyframe);
-            used += keyframes.Sum(k => (long)k.CellMaterial.Length * 5 + KeyframeBytes);
+            used += keyframes.Sum(k => (long)k.CellMaterial.Length * KeyframeCellBytes + KeyframeBytes);
         }
 
         var frames = new List<ReplayFrame>();
@@ -299,6 +344,8 @@ internal sealed class ReplayRecorder
             List<ReplayRay>? rays = null;
             if (s.Projectile is { } to && prevSample is { Projectile: { } from } && prevSample.Hit == s.Hit)
                 rays = new List<ReplayRay> { new(new Vec3d(from.X, from.Y, 0), new Vec3d(to.X, to.Y, 0), s.EnergyJ) };
+            else if (s.Ray != null)
+                rays = new List<ReplayRay> { s.Ray };
             frames.Add(new ReplayFrame(s.TimeS, changed, rays));
             prev = s.Health;
             prevSample = s;
@@ -322,25 +369,41 @@ internal sealed class ReplayRecorder
         return h;
     }
 
+    /// <summary>What a keyframe reads of one SandSim view cell.</summary>
+    internal readonly record struct CellSample(float Mat, float Dmg, float Comp, float TempK, float PressurePa, float DensityKgM3);
+
+    /// <summary>The overlays a keyframe reads, in <see cref="CellSample"/> order.</summary>
+    static readonly OverlayKind[] KeyframeOverlays =
+    {
+        OverlayKind.Material, OverlayKind.Damage, OverlayKind.ComponentId, OverlayKind.Temperature, OverlayKind.Pressure, OverlayKind.Density,
+    };
+
     /// <summary>A keyframe of a recorded frame: its crop pasted over the event's launch background.</summary>
     ReplayKeyframe? Keyframe(EventFrame f, float[][] background)
     {
         var grid = _harness.Grid;
-        int slotMat = Simulation.OverlaySlot(OverlayKind.Material), slotDmg = Simulation.OverlaySlot(OverlayKind.Damage),
-            slotComp = Simulation.OverlaySlot(OverlayKind.ComponentId);
-        float[]? bm = background[slotMat], bd = background[slotDmg], bc = background[slotComp];
-        if (bm == null || bd == null || bc == null || bm.Length < grid.CellCount) return null;
-        bool crop = f.W > 0 && f.H > 0 && f.Overlays.Length == Simulation.OverlayCount && f.Overlays[slotMat] != null
-                    && f.Overlays[slotDmg] != null && f.Overlays[slotComp] != null;
-        (float Mat, float Dmg, float Comp) Cell(int x, int y)
+        var slots = KeyframeOverlays.Select(Simulation.OverlaySlot).ToArray();
+        var bg = slots.Select(k => k >= 0 && k < background.Length ? background[k] : null).ToArray();
+        if (bg[0] == null || bg[1] == null || bg[2] == null || bg[0]!.Length < grid.CellCount) return null;
+        bool crop = f.W > 0 && f.H > 0 && f.Overlays.Length == Simulation.OverlayCount
+                    && f.Overlays[slots[0]] != null && f.Overlays[slots[1]] != null && f.Overlays[slots[2]] != null;
+        float[]?[] fr = crop ? slots.Select(k => f.Overlays[k]).ToArray() : new float[]?[slots.Length];
+        static float At(float[]? a, int i, float none) => a != null && i < a.Length ? a[i] : none;
+        CellSample Cell(int x, int y)
         {
+            float[]?[] src;
+            int i;
             if (crop && x >= f.X0 && x < f.X0 + f.W && y >= f.Y0 && y < f.Y0 + f.H)
             {
-                int j = (y - f.Y0) * f.W + (x - f.X0);
-                return (f.Overlays[slotMat][j], f.Overlays[slotDmg][j], f.Overlays[slotComp][j]);
+                src = fr;
+                i = (y - f.Y0) * f.W + (x - f.X0);
             }
-            int i = y * grid.Width + x;
-            return (bm[i], bd[i], bc[i]);
+            else
+            {
+                src = bg;
+                i = y * grid.Width + x;
+            }
+            return new CellSample(At(src[0], i, 0), At(src[1], i, 0), At(src[2], i, 0), At(src[3], i, float.NaN), At(src[4], i, 0), At(src[5], i, 0));
         }
         return Build(f.Time - _simStart, grid, Cell);
     }
@@ -349,54 +412,165 @@ internal sealed class ReplayRecorder
     ReplayKeyframe? LiveKeyframe(double timeS)
     {
         var grid = _harness.Grid;
-        var mat = new float[grid.CellCount];
-        var dmg = new float[grid.CellCount];
-        var comp = new float[grid.CellCount];
-        if (!_harness.ReadOverlay(OverlayKind.Material, mat) || !_harness.ReadOverlay(OverlayKind.Damage, dmg)
-            || !_harness.ReadOverlay(OverlayKind.ComponentId, comp))
-            return null;
-        return Build(timeS, grid, (x, y) => (mat[y * grid.Width + x], dmg[y * grid.Width + x], comp[y * grid.Width + x]));
+        var layers = new float[KeyframeOverlays.Length][];
+        for (int k = 0; k < layers.Length; k++)
+        {
+            layers[k] = new float[grid.CellCount];
+            if (!_harness.ReadOverlay(KeyframeOverlays[k], layers[k]))
+            {
+                if (k < 3) return null;
+                Array.Fill(layers[k], k == 3 ? float.NaN : 0f);
+            }
+        }
+        return Build(timeS, grid, (x, y) =>
+        {
+            int i = y * grid.Width + x;
+            return new CellSample(layers[0][i], layers[1][i], layers[2][i], layers[3][i], layers[4][i], layers[5][i]);
+        });
     }
 
     /// <summary>
-    /// The keyframe: rows from the bottom (row 0 is the <see cref="Rect2d.Y"/> row; SandSim's row 0 is the top), each output cell
-    /// the most common material of its <see cref="_factor"/>² grid cells and the mean integrity of the filled ones.
+    /// The phase of one SandSim view cell the way the workbench's Game view decides it (MaterialPhaseTable.PhaseOf with a v2
+    /// material table): an empty cell is gas when it holds gas above 1 Pa or 1e-4 kg/m³, else vacuum; a gas mixture (air) or
+    /// dust is gas; any other material is solid below its melting point, liquid below its boiling point, gas above (solid when the
+    /// cell has no temperature).
     /// </summary>
-    ReplayKeyframe Build(double timeS, GridInfo grid, Func<int, int, (float Mat, float Dmg, float Comp)> cell)
+    internal ReplayCellPhase PhaseOf(in CellSample s)
+    {
+        int id = float.IsNaN(s.Mat) || s.Mat <= 0 ? 0 : (int)s.Mat;
+        var b = id < _basePhase.Length ? _basePhase[id] : ReplayCellPhase.Solid;
+        if (b == ReplayCellPhase.Vacuum)
+            return IsGasPressure(s.PressurePa) || (float.IsFinite(s.DensityKgM3) && s.DensityKgM3 > GasDensityFloorKgM3)
+                ? ReplayCellPhase.Gas : ReplayCellPhase.Vacuum;
+        if (b == ReplayCellPhase.Gas || id >= _thermal.Length || !float.IsFinite(s.TempK))
+            return b;
+        var (melt, boil) = _thermal[id];
+        return s.TempK < melt ? ReplayCellPhase.Solid : s.TempK < boil ? ReplayCellPhase.Liquid : ReplayCellPhase.Gas;
+    }
+
+    /// <summary>The workbench's gas floors (MaterialPhaseTable): an empty cell holds gas above these.</summary>
+    internal const float GasPressureFloorPa = 1, GasDensityFloorKgM3 = 1e-4f;
+
+    static bool IsGasPressure(float p) => float.IsFinite(p) && p > GasPressureFloorPa;
+
+    /// <summary>
+    /// The workbench's 0..1 amount of gas in a gas cell (CompositeViews.Render, Game view): the pressure on the Pressure overlay's
+    /// fixed range (1 Pa .. 10 MPa, log) when the cell has gas pressure, else the density on the Density overlay's (0.01 ..
+    /// 20,000 kg/m³, log).
+    /// </summary>
+    internal static float GasAmount(in CellSample s)
+    {
+        if (IsGasPressure(s.PressurePa))
+        {
+            var (min, max, log) = OverlayColorizer.DefaultRange(OverlayKind.Pressure);
+            return (float)OverlayColorizer.Normalise(s.PressurePa, min, max, log);
+        }
+        if (float.IsFinite(s.DensityKgM3))
+        {
+            var (min, max, log) = OverlayColorizer.DefaultRange(OverlayKind.Density);
+            return (float)OverlayColorizer.Normalise(s.DensityKgM3, min, max, log);
+        }
+        return 0;
+    }
+
+    /// <summary>0xRRGGBB of a SandSim material (never 0 for a real material); 0 for an id outside the table.</summary>
+    internal uint ColourOf(int sandMaterial) => sandMaterial > 0 && sandMaterial < _colour.Length ? _colour[sandMaterial] : 0;
+
+    /// <summary>
+    /// The keyframe: rows from the bottom (row 0 is the <see cref="Rect2d.Y"/> row; SandSim's row 0 is the top). Each output cell
+    /// covers <see cref="_factor"/>² grid cells. When any of them is condensed (solid or liquid): the most common scene material
+    /// among those (255 if none is a scene material), the mean integrity of the condensed ones, and the phase and colour of the most
+    /// common condensed SandSim material and phase, so a wall one cell thick stays visible. Otherwise, when any holds gas: gas, in the
+    /// colour of the most common gas species. The gas amount is the mean over all the grid cells covered (0 for those without gas).
+    /// </summary>
+    ReplayKeyframe Build(double timeS, GridInfo grid, Func<int, int, CellSample> cell)
     {
         int f = _factor, cols = (grid.Width + f - 1) / f, rows = (grid.Height + f - 1) / f;
-        var materials = new byte[cols * rows];
-        var integrity = new float[cols * rows];
+        int n = cols * rows;
+        var materials = new byte[n];
+        var integrity = new float[n];
+        var phases = new byte[n];
+        var gas = new float[n];
+        var colours = new uint[n];
         var count = new Dictionary<byte, int>();
+        var condensed = new Dictionary<(int Mat, ReplayCellPhase Phase), int>();
+        var gases = new Dictionary<int, int>();
         for (int r = 0; r < rows; r++)
             for (int c = 0; c < cols; c++)
             {
                 count.Clear();
-                double sum = 0;
-                int filled = 0;
+                condensed.Clear();
+                gases.Clear();
+                double sum = 0, gasSum = 0;
+                int solidN = 0, covered = 0;
                 for (int dy = 0; dy < f; dy++)
                     for (int dx = 0; dx < f; dx++)
                     {
                         int x = c * f + dx, yUp = r * f + dy;
                         if (x >= grid.Width || yUp >= grid.Height) continue;
-                        var (m, d, comp) = cell(x, grid.Height - 1 - yUp);
-                        byte index = MaterialIndex((int)m, (int)comp);
-                        if (index == EmptyCell) continue;
-                        count[index] = count.GetValueOrDefault(index) + 1;
-                        sum += 1 - Math.Clamp(float.IsFinite(d) ? d : 1, 0, 1);
-                        filled++;
+                        covered++;
+                        var s = cell(x, grid.Height - 1 - yUp);
+                        var ph = PhaseOf(s);
+                        int mat = float.IsNaN(s.Mat) || s.Mat <= 0 ? 0 : (int)s.Mat;
+                        if (ph == ReplayCellPhase.Gas)
+                        {
+                            gases[mat] = gases.GetValueOrDefault(mat) + 1;
+                            gasSum += GasAmount(s);
+                            continue;
+                        }
+                        if (ph == ReplayCellPhase.Vacuum) continue;
+                        condensed[(mat, ph)] = condensed.GetValueOrDefault((mat, ph)) + 1;
+                        sum += 1 - Math.Clamp(float.IsFinite(s.Dmg) ? s.Dmg : 1, 0, 1);
+                        solidN++;
+                        byte index = MaterialIndex(mat, (int)s.Comp);
+                        if (index != EmptyCell) count[index] = count.GetValueOrDefault(index) + 1;
                     }
                 int o = r * cols + c;
-                if (filled == 0) { materials[o] = EmptyCell; integrity[o] = 0; continue; }
-                byte best = EmptyCell;
-                int bestN = 0;
-                foreach (var (k, n) in count)
-                    if (n > bestN || (n == bestN && k < best)) { best = k; bestN = n; }
-                materials[o] = best;
-                integrity[o] = (float)(sum / filled);
+                materials[o] = EmptyCell;
+                gas[o] = covered > 0 ? (float)(gasSum / covered) : 0;
+                if (solidN > 0)
+                {
+                    byte best = EmptyCell;
+                    int bestN = 0;
+                    foreach (var (k, m) in count)
+                        if (m > bestN || (m == bestN && k < best)) { best = k; bestN = m; }
+                    materials[o] = best;
+                    integrity[o] = (float)(sum / solidN);
+                    var top = condensed.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key.Mat).ThenBy(kv => kv.Key.Phase).First().Key;
+                    phases[o] = (byte)top.Phase;
+                    colours[o] = ColourOf(top.Mat);
+                }
+                else if (gases.Count > 0)
+                {
+                    int top = gases.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key;
+                    phases[o] = (byte)ReplayCellPhase.Gas;
+                    colours[o] = ColourOf(top);
+                }
             }
         var bounds = new Rect2d(grid.OriginXM, grid.OriginYM, cols * f * grid.CellSizeM, rows * f * grid.CellSizeM);
-        return new ReplayKeyframe(timeS, _plan.SliceId, bounds, cols, rows, materials, integrity);
+        return new ReplayKeyframe(timeS, _plan.SliceId, bounds, cols, rows, materials, integrity)
+        {
+            CellPhase = phases,
+            CellGas = gas,
+            CellColour = colours,
+        };
+    }
+
+    /// <summary>Where a hit's track starts: a projectile's start, a beam's origin.</summary>
+    static Vec3d StartOf(EventSpec spec) => spec switch
+    {
+        ProjectileSpec p => new Vec3d(p.StartXM, p.StartYM, 0),
+        LaserSpec l => new Vec3d(l.OriginXM, l.OriginYM, 0),
+        _ => new Vec3d(0, 0, 0),
+    };
+
+    /// <summary>The end of a beam's drawn line: where its line leaves the ship's box (else its origin).</summary>
+    internal static Vec2d BeamEnd(LaserSpec l, ScenePlan plan)
+    {
+        var o = new Vec2d(l.OriginXM, l.OriginYM);
+        double a = l.DirectionDeg * Math.PI / 180;
+        var d = new Vec2d(Math.Cos(a), Math.Sin(a));
+        return KineticPlanner.RayBox(o, d, plan.ContentBoundsM, out _, out double tOut) && tOut > 0 ? o + d * tOut : o;
     }
 
     byte MaterialIndex(int sandMaterial, int component)
